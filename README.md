@@ -43,8 +43,8 @@ Windows 试玩版用 Win32 / OpenGL 绘制程序化场景、兵种与刀光特�
   - `PoyingDemo.exe --capture-screenshots`：自动演练并输出 1080p 实机宣传截图。
   - [战斗回归测试](Preview/CombatChecks.cpp)：覆盖 11 组核心战斗、机关、瞬闪与战段快照回归断言。
 
-### 3. Unreal Engine 5.4 工程（`Poying.uproject`）
-[Poying.uproject](Poying.uproject) 是 UE5 C++ 工程入口，目标版本 5.4。使用同一份 [核心战斗状态机](Source/Poying/Training.h) 和 [程序化网格](Source/Poying/ArenaMesh.h)，通过 Procedural Mesh Component 与 Enhanced Input 在引擎中运行完整三段战役与练刀场。后续可在此基线上逐步替换为正式骨骼网格、Animation Montage 与 Niagara 特效。
+### 3. Unreal Engine 5.4 正式版主线工程（`Poying.uproject`）
+[Poying.uproject](Poying.uproject) 是正式定案的 **UE 5.4 国风写实路线唯一主线入口**。当前基线共享 [核心战斗状态机](Source/Poying/Training.h) 与 [程序化网格](Source/Poying/ArenaMesh.h)，下一步严格按照 [UE 5.4 架构设计与开发步骤](docs/UE5.4架构设计与开发步骤.md) 拆分为纯 C++ 规则内核 + 标准人形骨骼网格、Animation Montage、Niagara 特效与自适应国风 UMG。
 
-[首版项目计划](docs/项目计划.md) · [技术方案](docs/技术方案.md) · [Steam 正式版品质演进规划](docs/Steam正式版品质演进规划.md) · [Steam 上架全流程指南](docs/Steam上架全流程指南.md)
+[UE 5.4 架构设计与开发步骤](docs/UE5.4架构设计与开发步骤.md) · [首版项目计划](docs/项目计划.md) · [技术方案](docs/技术方案.md) · [Steam 正式版品质演进规划](docs/Steam正式版品质演进规划.md) · [Steam 上架全流程指南](docs/Steam上架全流程指南.md)
 
