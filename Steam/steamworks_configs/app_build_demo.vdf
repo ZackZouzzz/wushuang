@@ -1,0 +1,18 @@
+"AppBuild"
+{
+	// Replace 1000001 with your Steam Demo AppID (note: Demo has its own AppID separate from the Base Game AppID!)
+	"AppID" "1000001"
+	"Desc" "Poying Steam Demo v1.0.0"
+
+	"ContentRoot" "..\depot\"
+	"BuildOutput" "..\build_output\"
+
+	// Leave SetLive empty for initial upload, or set to "default" after review approval
+	"SetLive" ""
+
+	"Depots"
+	{
+		// Replace 1000002 with your Demo's Windows Depot ID (usually DemoAppID + 1)
+		"1000002" "depot_build_windows.vdf"
+	}
+}

@@ -1,0 +1,16 @@
+"DepotBuildConfig"
+{
+	// Replace 1000002 with your Demo's Windows Depot ID
+	"DepotID" "1000002"
+
+	"FileMapping"
+	{
+		"LocalPath" "*"
+		"DepotPath" "."
+		"recursive" "1"
+	}
+
+	"FileExclusion" "*.pdb"
+	"FileExclusion" "*.ilk"
+	"FileExclusion" "steam_appid.txt"
+}

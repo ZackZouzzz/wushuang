@@ -1,0 +1,17 @@
+.toolchain/
+Binaries/
+DerivedDataCache/
+Intermediate/
+Saved/
+.vs/
+*.sln
+*.exe
+*.apk
+*.idsig
+*.obj
+*.pdb
+*.res
+Android/poying-release.keystore
+Steam/build_output/
+steam_appid.txt
+
