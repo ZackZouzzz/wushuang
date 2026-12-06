@@ -11,7 +11,35 @@ class POYING_API UPoyingSaveGame : public USaveGame
 
 public:
     static inline const FString SlotName = TEXT("PoyingSave_v1");
+    static inline const FString CampaignSlotName = TEXT("PoyingCampaignSave");
     static constexpr int32 UserIndex = 0;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Poying|Save")
+    int32 TotalLifetimeKOs = 0;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Poying|Save")
+    int32 BestLifetimeCombo = 0;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Poying|Save")
+    int32 CampaignClears = 0;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Poying|Save")
+    TMap<FString, FString> BestMapRanks;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Poying|Save")
+    TMap<FString, float> BestMapTimes;
+
+    static UPoyingSaveGame* LoadOrCreate();
+
+    static void RecordCampaignVictory(
+        const FString& MapName,
+        int32 Kills,
+        int32 MaxCombo,
+        float ElapsedSeconds,
+        const FString& RankLetter);
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Save")
+    FString GetRankForMap(const FString& MapName) const;
 
     UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Poying|Save|Progress")
     TSet<FName> UnlockedAchievements;

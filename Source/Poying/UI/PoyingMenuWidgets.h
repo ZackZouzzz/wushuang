@@ -32,6 +32,12 @@ protected:
     void OnStartCampaignClicked();
 
     UFUNCTION()
+    void OnStartCh2NightRaidClicked();
+
+    UFUNCTION()
+    void OnStartCh3HulaoPassClicked();
+
+    UFUNCTION()
     void OnStartDrillClicked();
 
     UFUNCTION()

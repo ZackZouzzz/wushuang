@@ -1,17 +1,20 @@
 #include "World/PoyingStageDirector.h"
 #include "AI/PoyingCrowdSubsystem.h"
 #include "Blueprint/UserWidget.h"
+#include "Characters/PoyingAllyCharacter.h"
 #include "Characters/PoyingEnemyCharacter.h"
 #include "Characters/PoyingHeroCharacter.h"
 #include "Combat/PoyingBoonComponent.h"
 #include "Combat/PoyingCombatComponent.h"
 #include "Core/PoyingRankEvaluator.h"
 #include "Data/PoyingBoonDataAsset.h"
+#include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Platform/PoyingPlatformSubsystem.h"
+#include "Platform/PoyingSaveGame.h"
 #include "UI/PoyingMenuWidgets.h"
 #include "World/PoyingCampGate.h"
 #include "World/PoyingDestructibleProp.h"
@@ -25,6 +28,16 @@ APoyingStageDirector::APoyingStageDirector()
 void APoyingStageDirector::BeginPlay()
 {
     Super::BeginPlay();
+    MoraleState.Reset();
+    bAllyReinforcementsSpawned = false;
+    if (const APoyingHeroCharacter* Hero = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
+    {
+        LastObservedHeroHP = Hero->GetCurrentHP();
+    }
+    else
+    {
+        LastObservedHeroHP = -1;
+    }
     SaveCheckpoint(1, Stage1SpawnPoint);
     SpawnStageUnits(1);
 }
@@ -43,6 +56,14 @@ void APoyingStageDirector::Tick(float DeltaSeconds)
     APoyingHeroCharacter* Hero = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0));
     if (Hero)
     {
+        const int32 CurrentHeroHP = Hero->GetCurrentHP();
+        if (LastObservedHeroHP >= 0 && CurrentHeroHP < LastObservedHeroHP)
+        {
+            TotalDamageTaken += (LastObservedHeroHP - CurrentHeroHP);
+            MoraleState.OnHeroDamaged();
+        }
+        LastObservedHeroHP = CurrentHeroHP;
+
         if (const UPoyingCombatComponent* Combat = Hero->FindComponentByClass<UPoyingCombatComponent>())
         {
             BestCombo = FMath::Max(BestCombo, Combat->GetComboCount());
@@ -56,6 +77,11 @@ void APoyingStageDirector::Tick(float DeltaSeconds)
             EnterStage3Arena();
             return;
         }
+    }
+
+    if (!bAllyReinforcementsSpawned && (MoraleState.AllyMorale >= 75.f || bBannerCaptured))
+    {
+        SpawnAllyReinforcements();
     }
 
     if (CurrentStage == 2 && !bBannerCaptured && ReinforceWavesLeft > 0)
@@ -235,6 +261,16 @@ void APoyingStageDirector::HandleEnemyDefeated(APoyingEnemyCharacter* DefeatedEn
 
     ++TotalKills;
 
+    const EPoyingEnemyKind DefeatedKind = DefeatedEnemy->GetEnemyKind();
+    const bool bIsGeneral = (DefeatedKind == EPoyingEnemyKind::General);
+    const bool bIsElite = (DefeatedKind == EPoyingEnemyKind::Captain);
+    MoraleState.OnEnemyDefeated(bIsElite, bIsGeneral);
+    CheckEnemyMoraleCollapse();
+    if (!bAllyReinforcementsSpawned && MoraleState.AllyMorale >= 75.f)
+    {
+        SpawnAllyReinforcements();
+    }
+
     if (CurrentStage == 1 && CountLivingEnemiesInStage(1) == 0)
     {
         if (OuterCampGate)
@@ -256,6 +292,12 @@ void APoyingStageDirector::HandleEnemyDefeated(APoyingEnemyCharacter* DefeatedEn
     else if (CurrentStage == 2 && DefeatedEnemy->GetEnemyKind() == EPoyingEnemyKind::Captain && !bBannerCaptured)
     {
         bBannerCaptured = true;
+        MoraleState.OnBannerCaptured();
+        CheckEnemyMoraleCollapse();
+        if (!bAllyReinforcementsSpawned)
+        {
+            SpawnAllyReinforcements();
+        }
         ReinforceWavesLeft = 0;
         ReinforceTimer = 0.f;
         if (InnerCampGate)
@@ -293,6 +335,8 @@ void APoyingStageDirector::HandleEnemyDefeated(APoyingEnemyCharacter* DefeatedEn
                 Platform->RecordCampaignResult(Grade, CampaignElapsedTime, BestCombo, TotalKills);
             }
         }
+        const FString CleanMapName = UGameplayStatics::GetCurrentLevelName(this, true);
+        UPoyingSaveGame::RecordCampaignVictory(CleanMapName, TotalKills, BestCombo, CampaignElapsedTime, LastRankLetter);
         OnCampaignVictory.Broadcast(Grade, Letter);
     }
 }
@@ -334,6 +378,8 @@ void APoyingStageDirector::RetryCurrentStage()
     bBannerCaptured = (CurrentStage >= 3);
     ReinforceWavesLeft = (CurrentStage == 2) ? 2 : 0;
     ReinforceTimer = 8.5f;
+    MoraleState.Reset();
+    bAllyReinforcementsSpawned = false;
 
     if (OuterCampGate)
     {
@@ -349,6 +395,11 @@ void APoyingStageDirector::RetryCurrentStage()
         Hero->SetActorLocation(ActiveCheckpoint.SpawnLocation);
         Hero->SetCurrentHP(ActiveCheckpoint.HeroHP);
         Hero->ClearHardLockOn();
+        LastObservedHeroHP = Hero->GetCurrentHP();
+    }
+    else
+    {
+        LastObservedHeroHP = -1;
     }
 
     if (UPoyingPoolSubsystem* Pool = GetWorld() ? GetWorld()->GetSubsystem<UPoyingPoolSubsystem>() : nullptr)
@@ -411,6 +462,97 @@ int32 APoyingStageDirector::CountLivingEnemiesInStage(int32 StageTag) const
         }
     }
     return Living;
+}
+
+void APoyingStageDirector::CheckEnemyMoraleCollapse()
+{
+    if (!MoraleState.ShouldTriggerEnemyCollapse())
+    {
+        return;
+    }
+
+    MoraleState.bEnemyRoutTriggered = true;
+
+    for (const TPair<TWeakObjectPtr<APoyingEnemyCharacter>, int32>& Pair : TrackedEnemyStages)
+    {
+        APoyingEnemyCharacter* Enemy = Pair.Key.Get();
+        if (Enemy && Enemy->IsAlive() && Enemy->GetEnemyKind() != EPoyingEnemyKind::General)
+        {
+            Enemy->TriggerMoraleRout();
+        }
+    }
+
+    UE_LOG(LogTemp, Log, TEXT("敌军士气崩溃！全军溃逃！"));
+    if (GEngine)
+    {
+        GEngine->AddOnScreenDebugMessage(
+            -1,
+            4.5f,
+            FColor(255, 200, 50),
+            TEXT("敌军士气崩溃！全军溃逃！"));
+    }
+}
+
+void APoyingStageDirector::SpawnAllyReinforcements()
+{
+    if (bAllyReinforcementsSpawned)
+    {
+        return;
+    }
+
+    UWorld* World = GetWorld();
+    APoyingHeroCharacter* Hero = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0));
+    if (!World || !Hero)
+    {
+        return;
+    }
+
+    bAllyReinforcementsSpawned = true;
+
+    const FVector HeroLoc = Hero->GetActorLocation();
+    const FRotator HeroRot = Hero->GetActorRotation();
+    const FVector Forward = HeroRot.Vector().GetSafeNormal2D();
+    const FVector SafeForward = Forward.IsNearlyZero() ? FVector(0.f, 1.f, 0.f) : Forward;
+    const FVector SafeRight(-SafeForward.Y, SafeForward.X, 0.f);
+
+    // 4 allied vanguard soldiers in a V-formation flanking behind the Hero
+    const FVector Offsets[4] = {
+        SafeRight * -180.f - SafeForward * 140.f,
+        SafeRight * 180.f - SafeForward * 140.f,
+        SafeRight * -320.f - SafeForward * 280.f,
+        SafeRight * 320.f - SafeForward * 280.f
+    };
+
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+
+    for (const FVector& Offset : Offsets)
+    {
+        const FVector SpawnLoc = HeroLoc + Offset + FVector(0.f, 0.f, 10.f);
+        APoyingAllyCharacter* Ally = World->SpawnActor<APoyingAllyCharacter>(
+            APoyingAllyCharacter::StaticClass(),
+            SpawnLoc,
+            HeroRot,
+            Params);
+        if (Ally)
+        {
+            if (!Ally->GetController())
+            {
+                Ally->SpawnDefaultController();
+            }
+            SpawnedStageActors.Add(Ally);
+        }
+    }
+
+    UE_LOG(LogTemp, Log, TEXT("我军先锋援军赶到！随我破阵！"));
+    if (GEngine)
+    {
+        GEngine->AddOnScreenDebugMessage(
+            -1,
+            4.5f,
+            FColor(80, 220, 255),
+            TEXT("我军先锋援军赶到！随我破阵！"));
+    }
 }
 
 void APoyingStageDirector::PresentBoonChoicesToHero()

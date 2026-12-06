@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "World/PoyingBattlefieldMorale.h"
 #include "PoyingStageDirector.generated.h"
 
 class APoyingCampGate;
@@ -83,6 +84,27 @@ public:
     UFUNCTION(BlueprintPure, Category = "Poying|Stage")
     FText GetStageObjectiveText() const;
 
+    UFUNCTION(BlueprintPure, Category = "Poying|Stage")
+    int32 GetTotalKills() const { return TotalKills; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Stage")
+    int32 GetBestCombo() const { return BestCombo; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Stage")
+    int32 GetTotalDamageTaken() const { return TotalDamageTaken; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Stage")
+    float GetCampaignElapsedTime() const { return CampaignElapsedTime; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Stage")
+    float GetAllyMorale() const { return MoraleState.AllyMorale; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Stage")
+    float GetEnemyMorale() const { return MoraleState.EnemyMorale; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Stage")
+    float GetMoraleDamageMultiplier() const { return MoraleState.GetMoraleDamageMultiplier(); }
+
     UPROPERTY(BlueprintAssignable, Category = "Poying|Stage")
     FOnPoyingStageChanged OnStageChanged;
 
@@ -104,6 +126,8 @@ protected:
 
     void PresentBoonChoicesToHero();
     void SaveCheckpoint(int32 StageIdx, const FVector& SpawnLoc);
+    void CheckEnemyMoraleCollapse();
+    void SpawnAllyReinforcements();
     int32 CountLivingEnemiesInStage(int32 StageTag) const;
     APoyingEnemyCharacter* SpawnStageEnemy(TSubclassOf<APoyingEnemyCharacter> EnemyClass, const FVector& Location, const FRotator& Rotation, int32 StageTag);
     APoyingDestructibleProp* SpawnStageProp(TSubclassOf<APoyingDestructibleProp> PropClass, const FVector& Location);
@@ -179,6 +203,9 @@ private:
     FString LastRankLetter = TEXT("-");
     bool bBannerCaptured = false;
     bool bVictory = false;
+    bool bAllyReinforcementsSpawned = false;
     int32 ReinforceWavesLeft = 2;
     float ReinforceTimer = 8.5f;
+    int32 LastObservedHeroHP = -1;
+    FPoyingBattlefieldMorale MoraleState;
 };

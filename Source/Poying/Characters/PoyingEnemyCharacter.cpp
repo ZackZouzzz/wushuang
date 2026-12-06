@@ -1,6 +1,7 @@
 #include "Characters/PoyingEnemyCharacter.h"
 #include "AI/PoyingCrowdSubsystem.h"
 #include "Animation/AnimInstance.h"
+#include "Animation/AnimSequence.h"
 #include "Characters/PoyingHeroCharacter.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -28,6 +29,11 @@ APoyingEnemyCharacter::APoyingEnemyCharacter()
         Capsule->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
         Capsule->SetCollisionResponseToChannel(ECC_GameTraceChannel1, ECR_Overlap);
     }
+
+    if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+    {
+        MoveComp->MaxWalkSpeed = 255.f;
+    }
 }
 
 void APoyingEnemyCharacter::BeginPlay()
@@ -36,6 +42,26 @@ void APoyingEnemyCharacter::BeginPlay()
     InitPoiseForRole();
     Super::BeginPlay();
     ApplyRoleVisuals();
+
+    if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+    {
+        const EPoyingEnemyKind Kind = GetEnemyKind();
+        if (!bIsRouting && (Kind == EPoyingEnemyKind::Infantry || Kind == EPoyingEnemyKind::Shield || Kind == EPoyingEnemyKind::Archer) && MoveComp->MaxWalkSpeed > 310.f)
+        {
+            MoveComp->MaxWalkSpeed = (Kind == EPoyingEnemyKind::Shield) ? 240.f : ((Kind == EPoyingEnemyKind::Archer) ? 250.f : 260.f);
+        }
+    }
+
+    if (USkeletalMeshComponent* SkelMesh = GetMesh())
+    {
+        if (SkelMesh->GetSkeletalMeshAsset() != nullptr && (IdleAnim != nullptr || WalkAnim != nullptr || RunAnim != nullptr))
+        {
+            SkelMesh->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+            UAnimSequence* StartAnim = IdleAnim ? IdleAnim.Get() : (WalkAnim ? WalkAnim.Get() : RunAnim.Get());
+            SkelMesh->PlayAnimation(StartAnim, true);
+            ActiveEnemyAnim = StartAnim;
+        }
+    }
 }
 
 void APoyingEnemyCharacter::ApplyEnemyDataAsset()
@@ -53,7 +79,13 @@ void APoyingEnemyCharacter::ApplyEnemyDataAsset()
 
     if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
     {
-        MoveComp->MaxWalkSpeed = EnemyData->MoveSpeedCm;
+        float BaseSpeed = EnemyData->MoveSpeedCm;
+        const EPoyingEnemyKind Kind = EnemyData->EnemyKind;
+        if (!bIsRouting && (Kind == EPoyingEnemyKind::Infantry || Kind == EPoyingEnemyKind::Shield || Kind == EPoyingEnemyKind::Archer) && BaseSpeed > 310.f)
+        {
+            BaseSpeed = (Kind == EPoyingEnemyKind::Shield) ? 240.f : ((Kind == EPoyingEnemyKind::Archer) ? 250.f : 260.f);
+        }
+        MoveComp->MaxWalkSpeed = BaseSpeed;
     }
     if (EnemyData->SkeletalMesh && GetMesh())
     {
@@ -130,10 +162,176 @@ void APoyingEnemyCharacter::ApplyRoleVisuals()
 
     SetSilhouetteColor(RoleColor);
 
-    const bool bHasSkeletalMesh = (GetMesh() != nullptr && GetMesh()->GetSkeletalMeshAsset() != nullptr);
-    if (SecondaryWeaponMesh && !bHasSkeletalMesh)
+    USkeletalMeshComponent* SkelMesh = GetMesh();
+    const bool bHasSkeletalMesh = (SkelMesh != nullptr && SkelMesh->GetSkeletalMeshAsset() != nullptr);
+
+    UMaterialInterface* BaseMat = SilhouetteBaseMaterial.Get();
+    if (!BaseMat)
     {
-        if (Kind == EPoyingEnemyKind::Shield || bHasFrontalShield)
+        BaseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+        SilhouetteBaseMaterial = BaseMat;
+    }
+
+    auto EnsureForgedMID = [this, BaseMat](TObjectPtr<UMaterialInstanceDynamic>& TargetMID, const FLinearColor& TintColor, float MetallicVal, float RoughnessVal) -> UMaterialInstanceDynamic*
+    {
+        if (!BaseMat)
+        {
+            return nullptr;
+        }
+        if (!TargetMID)
+        {
+            TargetMID = UMaterialInstanceDynamic::Create(BaseMat, this);
+        }
+        if (TargetMID)
+        {
+            TargetMID->SetVectorParameterValue(TEXT("Color"), TintColor);
+            TargetMID->SetVectorParameterValue(TEXT("BaseColor"), TintColor);
+            TargetMID->SetScalarParameterValue(TEXT("Metallic"), MetallicVal);
+            TargetMID->SetScalarParameterValue(TEXT("Roughness"), RoughnessVal);
+        }
+        return TargetMID.Get();
+    };
+
+    auto ApplyMaterialToAllSlots = [](UStaticMeshComponent* MeshComp, UMaterialInterface* Mat)
+    {
+        if (!MeshComp || !Mat)
+        {
+            return;
+        }
+        const int32 NumMats = FMath::Max(1, MeshComp->GetNumMaterials());
+        for (int32 SlotIdx = 0; SlotIdx < NumMats; ++SlotIdx)
+        {
+            MeshComp->SetMaterial(SlotIdx, Mat);
+        }
+    };
+
+    auto IsPlaceholderPrimitive = [this](const UStaticMesh* MeshAsset) -> bool
+    {
+        if (!MeshAsset)
+        {
+            return false;
+        }
+        if (MeshAsset == DefaultCubeMesh.Get())
+        {
+            return true;
+        }
+        const FString MeshPath = MeshAsset->GetPathName();
+        return MeshPath.Contains(TEXT("/Engine/BasicShapes/Cube"))
+            || MeshPath.Contains(TEXT("/Engine/BasicShapes/Cylinder"))
+            || MeshPath.Contains(TEXT("/Engine/BasicShapes/Sphere"))
+            || MeshPath.Contains(TEXT("/Engine/BasicShapes/Cone"));
+    };
+
+    const bool bShouldCarryShield = (Kind == EPoyingEnemyKind::Shield || bHasFrontalShield);
+
+    if (bHasSkeletalMesh)
+    {
+        auto ResolveHandSocket = [SkelMesh](const TArray<FName>& Candidates) -> FName
+        {
+            for (const FName Candidate : Candidates)
+            {
+                if (!Candidate.IsNone() && SkelMesh->DoesSocketExist(Candidate))
+                {
+                    return Candidate;
+                }
+            }
+            return NAME_None;
+        };
+
+        const FName RightHandSocket = ResolveHandSocket({
+            TEXT("mixamorig:RightHand"),
+            PrimaryWeaponSocketName,
+            TEXT("RightHand"),
+            TEXT("hand_r")
+        });
+        const FName LeftHandSocket = ResolveHandSocket({
+            TEXT("mixamorig:LeftHand"),
+            SecondaryWeaponSocketName,
+            TEXT("LeftHand"),
+            TEXT("hand_l")
+        });
+
+        // Hide placeholder primitives on PrimaryWeaponMesh; keep real custom weapons attached cleanly to RightHandSocket
+        if (PrimaryWeaponMesh)
+        {
+            const UStaticMesh* PrimaryStatic = PrimaryWeaponMesh->GetStaticMesh();
+            if (PrimaryStatic == nullptr || IsPlaceholderPrimitive(PrimaryStatic))
+            {
+                PrimaryWeaponMesh->SetVisibility(false);
+                PrimaryWeaponMesh->SetHiddenInGame(true);
+            }
+            else
+            {
+                if (!RightHandSocket.IsNone())
+                {
+                    PrimaryWeaponMesh->AttachToComponent(SkelMesh, FAttachmentTransformRules::SnapToTargetNotIncludingScale, RightHandSocket);
+                }
+                PrimaryWeaponMesh->SetRelativeLocation(FVector::ZeroVector);
+                PrimaryWeaponMesh->SetRelativeRotation(WeaponHandRotationOffset);
+                const FVector CurScale = PrimaryWeaponMesh->GetRelativeScale3D();
+                if (CurScale.Equals(FVector(0.08f, 1.9f, 0.14f), 0.01f) || CurScale.Equals(FVector(2.1f, 0.08f, 0.14f), 0.01f))
+                {
+                    PrimaryWeaponMesh->SetRelativeScale3D(FVector::OneVector);
+                }
+                PrimaryWeaponMesh->SetVisibility(true);
+                PrimaryWeaponMesh->SetHiddenInGame(false);
+            }
+        }
+
+        // Never attach BasicShapes/Cube shields to skeletal hands; only show real custom shield meshes
+        if (SecondaryWeaponMesh)
+        {
+            const UStaticMesh* SecondaryStatic = SecondaryWeaponMesh->GetStaticMesh();
+            if (SecondaryStatic == nullptr || IsPlaceholderPrimitive(SecondaryStatic) || !bShouldCarryShield)
+            {
+                SecondaryWeaponMesh->SetVisibility(false);
+                SecondaryWeaponMesh->SetHiddenInGame(true);
+            }
+            else
+            {
+                if (!LeftHandSocket.IsNone())
+                {
+                    SecondaryWeaponMesh->AttachToComponent(SkelMesh, FAttachmentTransformRules::SnapToTargetNotIncludingScale, LeftHandSocket);
+                }
+                SecondaryWeaponMesh->SetRelativeLocation(FVector::ZeroVector);
+                SecondaryWeaponMesh->SetVisibility(true);
+                SecondaryWeaponMesh->SetHiddenInGame(false);
+            }
+        }
+
+        // Hide all placeholder primitive meshes on any other child UStaticMeshComponent (e.g., legacy Blueprint ShieldVisualMesh)
+        TArray<UStaticMeshComponent*> AllStaticComps;
+        GetComponents<UStaticMeshComponent>(AllStaticComps);
+        for (UStaticMeshComponent* StaticComp : AllStaticComps)
+        {
+            if (!StaticComp
+                || StaticComp == BodyVisualMesh
+                || StaticComp == HeadVisualMesh
+                || StaticComp == ShouldersVisualMesh
+                || StaticComp == HelmetCrestMesh
+                || StaticComp == PrimaryWeaponMesh
+                || StaticComp == SecondaryWeaponMesh)
+            {
+                continue;
+            }
+
+            const UStaticMesh* CompStatic = StaticComp->GetStaticMesh();
+            const bool bIsPlaceholderComp = (CompStatic == nullptr) || IsPlaceholderPrimitive(CompStatic);
+            if (bIsPlaceholderComp)
+            {
+                StaticComp->SetVisibility(false);
+                StaticComp->SetHiddenInGame(true);
+            }
+            else if (StaticComp->GetName().Contains(TEXT("Shield")) && !bShouldCarryShield)
+            {
+                StaticComp->SetVisibility(false);
+                StaticComp->SetHiddenInGame(true);
+            }
+        }
+    }
+    else if (SecondaryWeaponMesh)
+    {
+        if (bShouldCarryShield)
         {
             if (!SecondaryWeaponMesh->GetStaticMesh() && DefaultCubeMesh)
             {
@@ -145,21 +343,9 @@ void APoyingEnemyCharacter::ApplyRoleVisuals()
             SecondaryWeaponMesh->SetRelativeScale3D(FVector(0.12f, 0.85f, 1.25f));
             SecondaryWeaponMesh->SetVisibility(true);
 
-            UMaterialInterface* BaseMat = SilhouetteBaseMaterial.Get();
-            if (BaseMat)
-            {
-                if (!ShieldVisualMID)
-                {
-                    ShieldVisualMID = UMaterialInstanceDynamic::Create(BaseMat, this);
-                }
-                if (ShieldVisualMID)
-                {
-                    const FLinearColor ShieldColor(0.45f, 0.32f, 0.14f, 1.f);
-                    ShieldVisualMID->SetVectorParameterValue(TEXT("Color"), ShieldColor);
-                    ShieldVisualMID->SetVectorParameterValue(TEXT("BaseColor"), ShieldColor);
-                    SecondaryWeaponMesh->SetMaterial(0, ShieldVisualMID);
-                }
-            }
+            const FLinearColor ShieldColor(0.45f, 0.32f, 0.14f, 1.f);
+            UMaterialInstanceDynamic* BronzeMID = EnsureForgedMID(ShieldVisualMID, ShieldColor, 0.65f, 0.45f);
+            ApplyMaterialToAllSlots(SecondaryWeaponMesh, BronzeMID);
         }
         else
         {
@@ -402,6 +588,8 @@ void APoyingEnemyCharacter::Tick(float DeltaSeconds)
             }
         }
     }
+
+    UpdateEnemyAnimation();
 }
 
 void APoyingEnemyCharacter::SetAttackTelegraphActive(bool bActive)
@@ -675,6 +863,123 @@ void APoyingEnemyCharacter::ApplyParryStagger(const FVector& PushDirection, floa
     }
 }
 
+bool APoyingEnemyCharacter::IsExecutable() const
+{
+    if (!IsAlive())
+    {
+        return false;
+    }
+
+    const bool bBrokenState = IsStunned() || IsKnockedDown() || (MaxPoise > 0.f && CurrentPoise <= 0.f);
+    if (!bBrokenState)
+    {
+        return false;
+    }
+
+    const EPoyingEnemyKind Kind = GetEnemyKind();
+    return Kind == EPoyingEnemyKind::General
+        || Kind == EPoyingEnemyKind::Captain
+        || Kind == EPoyingEnemyKind::Shield
+        || GetHealthRatio() <= 0.35f;
+}
+
+void APoyingEnemyCharacter::ReceiveExecutionFinisher(AActor* Attacker, int32 ExecutionDamage, const FVector& LaunchImpulse)
+{
+    (void)Attacker;
+    if (!IsAlive())
+    {
+        return;
+    }
+
+    // Bypass frontal shield block and super-armor completely
+    bAttackTelegraphActive = false;
+    FallbackTelegraphRemaining = 0.f;
+    bBossChargingWindup = false;
+    BossChargeWindupRemaining = 0.f;
+    BossChargeActiveRemaining = 0.f;
+    TimeSinceLastHit = 0.f;
+
+    UWorld* World = GetWorld();
+    if (World)
+    {
+        if (UPoyingCrowdSubsystem* Crowd = World->GetSubsystem<UPoyingCrowdSubsystem>())
+        {
+            Crowd->ReleaseAttackToken(this);
+        }
+    }
+
+    TriggerHitFlash(0.28f);
+
+    const int32 FinalDamage = FMath::Max(1, ExecutionDamage);
+    CurrentHP = FMath::Max(0, CurrentHP - FinalDamage);
+    const bool bKilled = (CurrentHP <= 0);
+
+    if (!bKilled)
+    {
+        StunRemaining = FMath::Max(StunRemaining, 1.35f);
+        KnockdownRemaining = FMath::Max(KnockdownRemaining, 1.25f);
+        VulnerableRemaining = FMath::Max(VulnerableRemaining, 1.5f);
+        GuardBrokenRemaining = FMath::Max(GuardBrokenRemaining, 2.0f);
+    }
+
+    if (!LaunchImpulse.IsNearlyZero())
+    {
+        LaunchCharacter(LaunchImpulse, true, LaunchImpulse.Z > 1.0);
+    }
+
+    if (EnemyData)
+    {
+        if (EnemyData->HeavyKnockbackMontage)
+        {
+            PlayMontageSafe(EnemyData->HeavyKnockbackMontage);
+        }
+        else if (EnemyData->GuardBreakMontage)
+        {
+            PlayMontageSafe(EnemyData->GuardBreakMontage);
+        }
+    }
+
+    // Vivid golden-red execution burst & callout
+    if (World)
+    {
+        const FVector Loc = GetActorLocation();
+        const FVector BurstCenter = Loc + FVector(0.f, 0.f, 60.f);
+        const FColor CrimsonColor(255, 38, 28);
+        const FColor GoldColor(255, 215, 45);
+
+        constexpr int32 RayCount = 14;
+        for (int32 Idx = 0; Idx < RayCount; ++Idx)
+        {
+            const float AngleRad = (static_cast<float>(Idx) / static_cast<float>(RayCount)) * TWO_PI;
+            const float PitchRad = FMath::Sin(AngleRad * 2.f) * 0.45f;
+            const FVector RayDir(
+                FMath::Cos(AngleRad) * FMath::Cos(PitchRad),
+                FMath::Sin(AngleRad) * FMath::Cos(PitchRad),
+                FMath::Sin(PitchRad));
+            const float RayLen = (Idx % 2 == 0) ? 185.f : 135.f;
+            const FColor& RayColor = (Idx % 2 == 0) ? GoldColor : CrimsonColor;
+            DrawDebugLine(World, BurstCenter, BurstCenter + RayDir * RayLen, RayColor, false, 0.48f, 0, 4.0f);
+        }
+
+        const FVector GroundCenter(Loc.X, Loc.Y, Loc.Z - 72.0);
+        DrawDebugCircle(World, GroundCenter, 130.f, 28, CrimsonColor, false, 0.50f, 0, 5.0f, FVector(1.f, 0.f, 0.f), FVector(0.f, 1.f, 0.f), false);
+        DrawDebugCircle(World, GroundCenter + FVector(0.f, 0.f, 8.f), 195.f, 28, GoldColor, false, 0.45f, 0, 3.5f, FVector(1.f, 0.f, 0.f), FVector(0.f, 1.f, 0.f), false);
+        DrawDebugSphere(World, BurstCenter, 42.f, 12, GoldColor, false, 0.30f, 0, 2.5f);
+
+        const FString CalloutText = FString::Printf(TEXT("无双处决! -%d"), FinalDamage);
+        DrawDebugString(World, Loc + FVector(0.f, 0.f, 165.f), CalloutText, nullptr, GoldColor, 1.35f, true, 2.0f);
+    }
+
+    if (bKilled)
+    {
+        if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+        {
+            Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        }
+        OnEnemyDefeated.Broadcast(this);
+    }
+}
+
 void APoyingEnemyCharacter::TriggerMoraleRout()
 {
     if (!IsAlive() || bIsRouting)
@@ -693,7 +998,7 @@ void APoyingEnemyCharacter::TriggerMoraleRout()
 
     if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
     {
-        MoveComp->MaxWalkSpeed *= 1.35f;
+        MoveComp->MaxWalkSpeed = FMath::Max(MoveComp->MaxWalkSpeed * 1.35f, 360.f);
     }
 
     if (UWorld* World = GetWorld())
@@ -711,5 +1016,59 @@ void APoyingEnemyCharacter::PlayMontageSafe(UAnimMontage* Montage)
     if (UAnimInstance* AnimInst = GetMesh()->GetAnimInstance())
     {
         AnimInst->Montage_Play(Montage, 1.f);
+    }
+}
+
+void APoyingEnemyCharacter::UpdateEnemyAnimation()
+{
+    USkeletalMeshComponent* SkelMesh = GetMesh();
+    if (!SkelMesh || SkelMesh->GetSkeletalMeshAsset() == nullptr || SkelMesh->GetAnimationMode() != EAnimationMode::AnimationSingleNode)
+    {
+        return;
+    }
+
+    UAnimSequence* TargetAnim = nullptr;
+    bool bLoop = true;
+    float TargetPlayRate = 1.f;
+
+    if (IsStunned() || IsKnockedDown())
+    {
+        bLoop = false;
+        TargetAnim = HitAnim ? HitAnim.Get() : IdleAnim.Get();
+    }
+    else if (IsAttackTelegraphActive() || IsBossCharging())
+    {
+        bLoop = false;
+        TargetAnim = AttackAnim ? AttackAnim.Get() : IdleAnim.Get();
+    }
+    else
+    {
+        const float Speed2D = static_cast<float>(GetVelocity().Size2D());
+        if (Speed2D < 25.f)
+        {
+            bLoop = true;
+            TargetAnim = IdleAnim ? IdleAnim.Get() : (WalkAnim ? WalkAnim.Get() : RunAnim.Get());
+        }
+        else if (bIsRouting || Speed2D >= 310.f)
+        {
+            bLoop = true;
+            TargetAnim = RunAnim ? RunAnim.Get() : (WalkAnim ? WalkAnim.Get() : IdleAnim.Get());
+        }
+        else
+        {
+            bLoop = true;
+            TargetAnim = WalkAnim ? WalkAnim.Get() : (RunAnim ? RunAnim.Get() : IdleAnim.Get());
+            TargetPlayRate = FMath::Clamp(Speed2D / 180.f, 0.75f, 1.35f);
+        }
+    }
+
+    if (TargetAnim)
+    {
+        if (TargetAnim != ActiveEnemyAnim.Get())
+        {
+            SkelMesh->PlayAnimation(TargetAnim, bLoop);
+            ActiveEnemyAnim = TargetAnim;
+        }
+        SkelMesh->SetPlayRate(TargetPlayRate);
     }
 }

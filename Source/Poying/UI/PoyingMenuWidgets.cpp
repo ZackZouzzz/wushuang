@@ -194,7 +194,49 @@ void UPoyingTitleWidget::BuildDefaultLayout()
         if (UVerticalBoxSlot* SubSlot = MenuColumn->AddChildToVerticalBox(SubtitleText))
         {
             SubSlot->SetHorizontalAlignment(HAlign_Left);
-            SubSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 24.f));
+            SubSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 14.f));
+        }
+    }
+
+    int32 LifetimeKOs = 0;
+    int32 LifetimeBestCombo = 0;
+    FString Ch1Rank = TEXT("-");
+    FString Ch2Rank = TEXT("-");
+    FString Ch3Rank = TEXT("-");
+    if (const UPoyingSaveGame* CareerSave = UPoyingSaveGame::LoadOrCreate())
+    {
+        LifetimeKOs = CareerSave->TotalLifetimeKOs;
+        LifetimeBestCombo = CareerSave->BestLifetimeCombo;
+        Ch1Rank = CareerSave->GetRankForMap(TEXT("L_Ch1_Poying"));
+        Ch2Rank = CareerSave->GetRankForMap(TEXT("L_Ch2_NightRaid"));
+        Ch3Rank = CareerSave->GetRankForMap(TEXT("L_Ch3_HulaoPass"));
+    }
+
+    if (UBorder* CareerBannerBorder = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("TitleCareerBannerBorder")))
+    {
+        CareerBannerBorder->SetBrushColor(FLinearColor(0.14f, 0.11f, 0.05f, 0.86f));
+        CareerBannerBorder->SetPadding(FMargin(12.f, 8.f));
+
+        if (UTextBlock* CareerText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("TitleCareerRecordText")))
+        {
+            StylePauseText(CareerText, 14, true, FLinearColor(0.96f, 0.82f, 0.38f, 1.f));
+            CareerText->SetJustification(ETextJustify::Left);
+            CareerText->SetAutoWrapText(true);
+            const FString CareerLine = FString::Printf(
+                TEXT("生涯战功：总击破 %d 斩  |  最高连斩 %d  |  破营[%s]  乌巢[%s]  虎牢关[%s]"),
+                LifetimeKOs,
+                LifetimeBestCombo,
+                *Ch1Rank,
+                *Ch2Rank,
+                *Ch3Rank);
+            CareerText->SetText(FText::FromString(CareerLine));
+            CareerBannerBorder->SetContent(CareerText);
+        }
+
+        if (UVerticalBoxSlot* CareerSlot = MenuColumn->AddChildToVerticalBox(CareerBannerBorder))
+        {
+            CareerSlot->SetHorizontalAlignment(HAlign_Fill);
+            CareerSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 18.f));
         }
     }
 
@@ -209,7 +251,7 @@ void UPoyingTitleWidget::BuildDefaultLayout()
         if (UVerticalBoxSlot* DivSlot = MenuColumn->AddChildToVerticalBox(DividerSizeBox))
         {
             DivSlot->SetHorizontalAlignment(HAlign_Fill);
-            DivSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 32.f));
+            DivSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 24.f));
         }
     }
 
@@ -222,6 +264,28 @@ void UPoyingTitleWidget::BuildDefaultLayout()
         false))
     {
         CampaignBtn->OnClicked.AddDynamic(this, &UPoyingTitleWidget::OnStartCampaignClicked);
+    }
+
+    if (UButton* Ch2NightRaidBtn = CreatePauseMenuButton(
+        WidgetTree,
+        MenuColumn,
+        TEXT("StartCh2NightRaidButton"),
+        NSLOCTEXT("PoyingTitle", "StartCh2NightRaid", "第二章 · 夜袭乌巢（月夜突袭）"),
+        16.f,
+        false))
+    {
+        Ch2NightRaidBtn->OnClicked.AddDynamic(this, &UPoyingTitleWidget::OnStartCh2NightRaidClicked);
+    }
+
+    if (UButton* Ch3HulaoPassBtn = CreatePauseMenuButton(
+        WidgetTree,
+        MenuColumn,
+        TEXT("StartCh3HulaoPassButton"),
+        NSLOCTEXT("PoyingTitle", "StartCh3HulaoPass", "第三章 · 虎牢关死斗（雄关血战）"),
+        16.f,
+        false))
+    {
+        Ch3HulaoPassBtn->OnClicked.AddDynamic(this, &UPoyingTitleWidget::OnStartCh3HulaoPassClicked);
     }
 
     if (UButton* DrillBtn = CreatePauseMenuButton(
@@ -262,6 +326,16 @@ void UPoyingTitleWidget::BuildDefaultLayout()
 void UPoyingTitleWidget::OnStartCampaignClicked()
 {
     LaunchMapByName(TEXT("L_Ch1_Poying"));
+}
+
+void UPoyingTitleWidget::OnStartCh2NightRaidClicked()
+{
+    LaunchMapByName(TEXT("L_Ch2_NightRaid"));
+}
+
+void UPoyingTitleWidget::OnStartCh3HulaoPassClicked()
+{
+    LaunchMapByName(TEXT("L_Ch3_HulaoPass"));
 }
 
 void UPoyingTitleWidget::OnStartDrillClicked()

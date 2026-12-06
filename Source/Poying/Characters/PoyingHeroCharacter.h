@@ -7,6 +7,7 @@
 #include "PoyingHeroCharacter.generated.h"
 
 class UAnimSequence;
+class APoyingEnemyCharacter;
 class USpringArmComponent;
 class UCameraComponent;
 class UInputMappingContext;
@@ -15,6 +16,7 @@ class UPoyingCombatComponent;
 class UPoyingBladeTraceComponent;
 class UPoyingBoonComponent;
 class UPoyingAudioComponent;
+class UPoyingVfxComponent;
 class UPoyingWeaponDataAsset;
 class UPoyingPauseSettingsWidget;
 
@@ -24,6 +26,8 @@ enum class EPoyingWeaponStyle : uint8
     Guandao     UMETA(DisplayName = "Guandao (青龙长刀)"),
     TwinHalberd UMETA(DisplayName = "Twin Halberd (烈风双戟)")
 };
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnPoyingExecutionFinisher, AActor*, ExecutedTarget, const FText&, CalloutText);
 
 UCLASS()
 class POYING_API APoyingHeroCharacter : public APoyingCharacterBase
@@ -60,13 +64,32 @@ public:
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
     bool IsHurtInvulnerable() const { return HurtInvulnRemaining > 0.f; }
 
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool HasExecutableEnemyNearby() const;
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    bool TryExecuteBrokenEnemy();
+
+    UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
+    FOnPoyingExecutionFinisher OnExecutionFinisher;
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Mount")
+    void ToggleMount();
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Mount")
+    bool IsMounted() const { return bIsMounted; }
+
+    void RefreshMovementSpeed();
+
 protected:
     virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
     void HandleMove(const FInputActionValue& Value);
     void HandleLook(const FInputActionValue& Value);
     void HandleLightAttack();
     void HandleHeavyAttack();
+    void TriggerAirborneJumpCleave();
     void HandleDodge();
     void HandleGuard();
     void HandleMusou();
@@ -75,9 +98,18 @@ protected:
     void HandleToggleDrillPreset();
     void HandleTogglePause();
     void UpdateHardLockCamera(float DeltaSeconds);
-    void UpdateCharacterAnimation();
+    void UpdateCharacterAnimation(float DeltaSeconds);
     bool HasClearLineOfSight(const AActor* Target) const;
     void ApplyActiveWeaponSetup();
+    void SetMounted(bool bNewMounted);
+    void InitializeWarhorseVisuals();
+    void ApplyMountVisualOffsets(bool bMounted);
+    void UpdateMountedCavalry(float DeltaSeconds);
+    void TriggerTrampleCameraShake(float Magnitude, float DurationSeconds);
+    void UpdateTrampleCameraShake(float DeltaSeconds);
+    APoyingEnemyCharacter* FindExecutableEnemy(float MaxRangeCm = 360.f) const;
+    void RefreshExecutableEnemyCache();
+    void UpdateExecutionCinematic(float RealDelta);
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Camera")
     TObjectPtr<USpringArmComponent> CameraBoom;
@@ -97,6 +129,57 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Audio")
     TObjectPtr<UPoyingAudioComponent> AudioComponent;
 
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|VFX")
+    TObjectPtr<UPoyingVfxComponent> VfxComponent;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Mount")
+    TObjectPtr<USceneComponent> WarhorseRoot;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Mount")
+    TObjectPtr<UStaticMeshComponent> WarhorseBodyMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Mount")
+    TObjectPtr<UStaticMeshComponent> WarhorseBardingMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Mount")
+    TObjectPtr<UStaticMeshComponent> WarhorseSaddleMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Mount")
+    TObjectPtr<UStaticMeshComponent> WarhorseNeckMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Mount")
+    TObjectPtr<UStaticMeshComponent> WarhorseHeadMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Mount")
+    TObjectPtr<UStaticMeshComponent> WarhorseHeadArmorMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Mount")
+    TObjectPtr<UStaticMeshComponent> WarhorseManeMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Mount")
+    TObjectPtr<UStaticMeshComponent> WarhorseTailMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Mount")
+    TObjectPtr<UStaticMeshComponent> WarhorseLegFLMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Mount")
+    TObjectPtr<UStaticMeshComponent> WarhorseLegFRMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Mount")
+    TObjectPtr<UStaticMeshComponent> WarhorseLegBLMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Mount")
+    TObjectPtr<UStaticMeshComponent> WarhorseLegBRMesh;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> WarhorseCoatMID;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> WarhorseBardingMID;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> WarhorseManeMID;
+
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Weapons")
     TObjectPtr<UPoyingWeaponDataAsset> GuandaoWeaponData;
 
@@ -113,13 +196,31 @@ protected:
     TObjectPtr<UAnimSequence> LightAttackAnim;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> LightAttackAnim2;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> LightAttackAnim3;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
     TObjectPtr<UAnimSequence> HeavyAttackAnim;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> GuardBreakAnim;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> JumpAttackAnim;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
     TObjectPtr<UAnimSequence> DodgeAnim;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
     TObjectPtr<UAnimSequence> MusouAnim;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> HitReactAnim;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> DeathAnim;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Input")
     TObjectPtr<UInputMappingContext> CombatMappingContext;
@@ -169,6 +270,27 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Movement")
     float TwinHalberdMoveSpeedCm = 445.f;
 
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Mount")
+    float MountedMoveSpeedCm = 960.f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Mount")
+    float MountRiderZOffsetCm = 88.f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Mount")
+    float TrampleMinSpeedCm = 520.f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Mount")
+    float TrampleRadiusCm = 150.f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Mount")
+    int32 TrampleDamage = 18;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Mount")
+    float TrampleEnemyCooldownSeconds = 0.32f;
+
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Mount")
+    bool bIsMounted = false;
+
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Camera")
     float MinCameraPitchDeg = -35.f;
 
@@ -188,6 +310,35 @@ private:
     TWeakObjectPtr<AActor> HardLockTarget;
     TWeakObjectPtr<UPoyingPauseSettingsWidget> ActivePauseWidget;
     TWeakObjectPtr<UAnimSequence> ActivePlayedAnim;
+    UPROPERTY(Transient)
+    TObjectPtr<UAnimSequence> LastCombatAnim;
     EPoyingMoveType LastAnimMove = EPoyingMoveType::Idle;
+    float AttackFollowThroughTimer = 0.f;
+    float AirPlungeAnimTimer = 0.f;
     float HurtInvulnRemaining = 0.f;
+    float HitReactAnimTimer = 0.f;
+    float BaseMoveSpeedCm = 400.f;
+    float FeverAuraDrawTimer = 0.06f;
+
+    float CachedSkelMeshBaseZ = -88.f;
+    float CachedBodyBaseZ = -5.f;
+    float CachedHeadBaseZ = 68.f;
+    float CachedShouldersBaseZ = 34.f;
+    float CachedHelmetCrestBaseZ = 92.f;
+    float CachedWeaponPivotBaseZ = 18.f;
+    float WarhorseBaseZ = -88.f;
+    float GallopAnimPhase = 0.f;
+    float HoofDustTimer = 0.f;
+    float TrampleShakeRemaining = 0.f;
+    float TrampleShakeDuration = 0.f;
+    float TrampleShakeMagnitude = 0.f;
+    TMap<TWeakObjectPtr<AActor>, float> TrampleCooldownMap;
+
+    TWeakObjectPtr<APoyingEnemyCharacter> CachedExecutableTarget;
+    bool bHasExecutableEnemyNearby = false;
+    float ExecutableScanTimer = 0.10f;
+    float ExecutionSlowMoRemaining = 0.f;
+    float ExecutionAnimRemaining = 0.f;
+    float BaseHeroCameraFov = 75.f;
+    float ExecutionFovOffset = 0.f;
 };

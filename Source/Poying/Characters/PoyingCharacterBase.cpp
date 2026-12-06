@@ -180,8 +180,7 @@ void APoyingCharacterBase::BeginPlay()
             }
             else
             {
-                PrimaryWeaponMesh->SetRelativeLocation(FVector::ZeroVector);
-                PrimaryWeaponMesh->SetRelativeRotation(FRotator::ZeroRotator);
+                ApplyWeaponHandleGripOffset(PrimaryWeaponMesh, WeaponHandleGripShiftCm);
             }
         }
         else if (WeaponPivot)
@@ -202,6 +201,36 @@ void APoyingCharacterBase::BeginPlay()
     }
 
     SetSilhouetteColor(BaseSilhouetteColor);
+}
+
+void APoyingCharacterBase::ApplyWeaponHandleGripOffset(UStaticMeshComponent* WeaponComp, float ShiftTowardsBladeCm)
+{
+    if (!WeaponComp || !WeaponComp->GetStaticMesh())
+    {
+        return;
+    }
+
+    WeaponComp->SetRelativeLocation(WeaponHandLocationOffset);
+    WeaponComp->SetRelativeRotation(WeaponHandRotationOffset);
+
+    const FBox LocalBounds = WeaponComp->GetStaticMesh()->GetBoundingBox();
+    const FVector Extent = LocalBounds.GetExtent();
+
+    FVector LocalLongAxis(0.f, 0.f, 1.f);
+    if (Extent.X >= Extent.Y && Extent.X >= Extent.Z)
+    {
+        LocalLongAxis = FVector(1.f, 0.f, 0.f);
+    }
+    else if (Extent.Y >= Extent.Z)
+    {
+        LocalLongAxis = FVector(0.f, 1.f, 0.f);
+    }
+
+    const FVector WorldLongAxis = WeaponComp->GetComponentTransform().TransformVectorNoScale(LocalLongAxis).GetSafeNormal();
+    if (!WorldLongAxis.IsNearlyZero() && FMath::Abs(ShiftTowardsBladeCm) > KINDA_SMALL_NUMBER)
+    {
+        WeaponComp->AddWorldOffset(WorldLongAxis * static_cast<double>(ShiftTowardsBladeCm));
+    }
 }
 
 void APoyingCharacterBase::Tick(float DeltaSeconds)
@@ -340,6 +369,10 @@ void APoyingCharacterBase::SetSilhouetteColor(FLinearColor NewColor)
 
 void APoyingCharacterBase::SetWeaponSwingTransform(float YawOffsetDeg, float PitchOffsetDeg)
 {
+    if (GetMesh() && GetMesh()->GetSkeletalMeshAsset())
+    {
+        return;
+    }
     if (WeaponPivot)
     {
         WeaponPivot->SetRelativeRotation(FRotator(PitchOffsetDeg, YawOffsetDeg, 0.f));

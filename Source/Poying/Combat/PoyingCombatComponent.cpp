@@ -51,6 +51,24 @@ void UPoyingCombatComponent::BeginPlay()
     }
 }
 
+void UPoyingCombatComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    if (JustDodgeSlowMoTimer > 0.f || KillCamRemainingRealSeconds > 0.f)
+    {
+        JustDodgeSlowMoTimer = 0.f;
+        KillCamRemainingRealSeconds = 0.f;
+        if (UWorld* World = GetWorld())
+        {
+            UGameplayStatics::SetGlobalTimeDilation(World, 1.f);
+        }
+        if (HeroOwner.IsValid())
+        {
+            HeroOwner->CustomTimeDilation = 1.f;
+        }
+    }
+    Super::EndPlay(EndPlayReason);
+}
+
 void UPoyingCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
@@ -62,7 +80,31 @@ void UPoyingCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType,
         if (KillCamRemainingRealSeconds <= 0.f)
         {
             KillCamRemainingRealSeconds = 0.f;
-            UGameplayStatics::SetGlobalTimeDilation(this, 1.f);
+            UGameplayStatics::SetGlobalTimeDilation(this, (JustDodgeSlowMoTimer > 0.f) ? 0.32f : 1.f);
+        }
+    }
+
+    if (JustDodgeSlowMoTimer > 0.f)
+    {
+        UWorld* World = GetWorld();
+        const float WorldDilation = World ? UGameplayStatics::GetGlobalTimeDilation(World) : 1.f;
+        const float HeroDilation = HeroOwner.IsValid() ? FMath::Max(0.1f, HeroOwner->CustomTimeDilation) : 1.f;
+        const float RealTimeStep = DeltaTime / FMath::Max(0.1f, WorldDilation * HeroDilation);
+        JustDodgeSlowMoTimer = FMath::Max(0.f, JustDodgeSlowMoTimer - RealTimeStep);
+        if (JustDodgeSlowMoTimer <= 0.f)
+        {
+            if (World && KillCamRemainingRealSeconds <= 0.f)
+            {
+                UGameplayStatics::SetGlobalTimeDilation(World, 1.f);
+            }
+            if (HeroOwner.IsValid() && HeroOwner->CustomTimeDilation > 1.f)
+            {
+                HeroOwner->CustomTimeDilation = 1.f;
+            }
+        }
+        else if (HeroOwner.IsValid() && HeroOwner->CustomTimeDilation >= 0.5f && !FMath::IsNearlyEqual(HeroOwner->CustomTimeDilation, 2.6f))
+        {
+            HeroOwner->CustomTimeDilation = 2.6f;
         }
     }
 
@@ -105,6 +147,7 @@ void UPoyingCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType,
         if (ComboTimerRemaining <= 0.f)
         {
             ComboCount = 0;
+            UpdateComboFeverState();
         }
     }
 
@@ -113,13 +156,34 @@ void UPoyingCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType,
         JustDodgeSurgeTimer = FMath::Max(0.f, JustDodgeSurgeTimer - DeltaTime);
     }
 
+    if (CurrentMove == EPoyingMoveType::Idle && HeroOwner.IsValid())
+    {
+        const float HorizontalSpeed = static_cast<float>(HeroOwner->GetVelocity().Size2D());
+        if (HorizontalSpeed >= 460.f)
+        {
+            DashAttackWindowTimer = 0.38f;
+        }
+        else if (DashAttackWindowTimer > 0.f)
+        {
+            DashAttackWindowTimer = FMath::Max(0.f, DashAttackWindowTimer - DeltaTime);
+        }
+    }
+    else if (DashAttackWindowTimer > 0.f)
+    {
+        DashAttackWindowTimer = FMath::Max(0.f, DashAttackWindowTimer - DeltaTime);
+    }
+
     if (CurrentMove != EPoyingMoveType::Idle)
     {
+        const bool bIsAttackMove = (CurrentMove != EPoyingMoveType::Dodge && CurrentMove != EPoyingMoveType::Guard);
+        const float BoonSpeedScale = (bIsAttackMove && BoonComp.IsValid()) ? BoonComp->GetAttackSpeedScale(ComboCount) : 1.f;
+        const float FeverSpeedScale = (bIsAttackMove && bComboFeverActive) ? 1.12f : 1.f;
+        const float MoveDelta = DeltaTime * BoonSpeedScale * FeverSpeedScale;
         PrevMoveElapsed = MoveElapsedSeconds;
-        MoveElapsedSeconds += DeltaTime;
+        MoveElapsedSeconds += MoveDelta;
         if (bUsingFallbackMoveTimer)
         {
-            TickFallbackMove(DeltaTime);
+            TickFallbackMove(MoveDelta);
         }
     }
 
@@ -185,6 +249,7 @@ void UPoyingCombatComponent::SetComboWindowOpen(bool bOpen)
 
 void UPoyingCombatComponent::OnMoveMontageEnded()
 {
+    const bool bEndedDodge = (CurrentMove == EPoyingMoveType::Dodge);
     CurrentMove = EPoyingMoveType::Idle;
     MoveElapsedSeconds = 0.f;
     PrevMoveElapsed = 0.f;
@@ -192,7 +257,12 @@ void UPoyingCombatComponent::OnMoveMontageEnded()
     bComboWindowOpen = false;
     bSteeringWindowOpen = false;
     bSurgeActive = false;
+    bDashAttackActive = false;
     bUsingFallbackMoveTimer = false;
+    if (bEndedDodge)
+    {
+        DashAttackWindowTimer = 0.38f;
+    }
     FallbackStruckActors.Reset();
     if (BladeTrace.IsValid())
     {
@@ -204,8 +274,32 @@ void UPoyingCombatComponent::OnMoveMontageEnded()
     }
 }
 
+void UPoyingCombatComponent::ResetComboOnDamage()
+{
+    ComboCount = 0;
+    ComboTimerRemaining = 0.f;
+    UpdateComboFeverState();
+}
+
+void UPoyingCombatComponent::UpdateComboFeverState()
+{
+    const bool bShouldBeActive = (ComboCount >= 30);
+    if (bShouldBeActive != bComboFeverActive)
+    {
+        bComboFeverActive = bShouldBeActive;
+        if (HeroOwner.IsValid())
+        {
+            HeroOwner->RefreshMovementSpeed();
+        }
+    }
+}
+
 bool UPoyingCombatComponent::HasSuperArmor() const
 {
+    if (bDashAttackActive)
+    {
+        return true;
+    }
     if (ActiveWeaponData)
     {
         if (const UPoyingMoveDataAsset* MoveAsset = ActiveWeaponData->FindMove(CurrentMove))
@@ -323,6 +417,7 @@ EPoyingMoveType UPoyingCombatComponent::ResolveNextMove(EPoyingMoveType Previous
 
 void UPoyingCombatComponent::ExecuteMove(EPoyingCombatInput InputKey)
 {
+    const EPoyingMoveType PreviousMove = CurrentMove;
     CurrentMove = ResolveNextMove(CurrentMove, InputKey, HasAirborneEnemyNearby());
     MoveElapsedSeconds = 0.f;
     PrevMoveElapsed = 0.f;
@@ -333,6 +428,7 @@ void UPoyingCombatComponent::ExecuteMove(EPoyingCombatInput InputKey)
     bComboWindowOpen = false;
     bSteeringWindowOpen = false;
     bSurgeActive = false;
+    bDashAttackActive = false;
     bUsingFallbackMoveTimer = false;
     FallbackStruckActors.Reset();
 
@@ -376,6 +472,30 @@ void UPoyingCombatComponent::ExecuteMove(EPoyingCombatInput InputKey)
         }
     }
 
+    // Dash / Sprint Opening Attack: empower neutral Light or Heavy attack after dodge or while sprinting
+    const bool bFromIdle = (PreviousMove == EPoyingMoveType::Idle);
+    const bool bIsAttackInput = (InputKey == EPoyingCombatInput::Light || InputKey == EPoyingCombatInput::Heavy);
+    const float HeroGroundSpeed = HeroOwner.IsValid() ? static_cast<float>(HeroOwner->GetVelocity().Size2D()) : 0.f;
+    if (bFromIdle && bIsAttackInput && (DashAttackWindowTimer > 0.f || HeroGroundSpeed >= 460.f))
+    {
+        bDashAttackActive = true;
+        DashAttackWindowTimer = 0.f;
+        TriggerCameraFovKick(3.5f);
+        if (HeroOwner.IsValid())
+        {
+            const FVector LungeDir = HeroOwner->GetActorForwardVector().GetSafeNormal2D();
+            if (!LungeDir.IsNearlyZero())
+            {
+                HeroOwner->LaunchCharacter(LungeDir * 650.f, true, false);
+            }
+            if (UWorld* World = GetWorld())
+            {
+                const FVector BurstCenter = HeroOwner->GetActorLocation() + FVector(0.f, 0.f, 20.f);
+                DrawDebugCircle(World, BurstCenter, 72.f, 20, FColor(120, 235, 255), false, 0.16f, 0, 3.0f, FVector(1.f, 0.f, 0.f), FVector(0.f, 1.f, 0.f), false);
+            }
+        }
+    }
+
     if (HeroOwner.IsValid() && CurrentMove == EPoyingMoveType::Dodge)
     {
         FVector DodgeInput = HeroOwner->GetPendingMovementInputVector().GetSafeNormal2D();
@@ -407,7 +527,9 @@ void UPoyingCombatComponent::ExecuteMove(EPoyingCombatInput InputKey)
             {
                 if (UAnimInstance* AnimInst = HeroOwner->GetMesh()->GetAnimInstance())
                 {
-                    const float SpeedScale = BoonComp.IsValid() ? BoonComp->GetAttackSpeedScale(ComboCount) : 1.f;
+                    const float BoonSpeedScale = BoonComp.IsValid() ? BoonComp->GetAttackSpeedScale(ComboCount) : 1.f;
+                    const float FeverSpeedScale = bComboFeverActive ? 1.12f : 1.f;
+                    const float SpeedScale = BoonSpeedScale * FeverSpeedScale;
                     const float PlayedLength = AnimInst->Montage_Play(MoveAsset->Montage, MoveAsset->PlayRate * SpeedScale);
                     bPlayedMontage = (PlayedLength > 0.f);
                 }
@@ -637,6 +759,10 @@ void UPoyingCombatComponent::TickFallbackMove(float DeltaTime)
         {
             TrailColor = FColor(255, 75, 25); // Crimson-orange for C1-C4 & AirSlam
         }
+        if (bDashAttackActive)
+        {
+            TrailColor = FColor(120, 235, 255); // Crisp cyan-gold burst for Dash/Sprint Cleave
+        }
 
         PerformFallbackSweepArc(SwingData, Lo, Hi, TrailColor, PrevAng, CurrAng);
     }
@@ -676,7 +802,7 @@ void UPoyingCombatComponent::PerformFallbackSweepArc(
     const FVector HeroOrigin = HeroLoc + FVector(0.f, 0.f, 45.f);
     const FVector Forward = HeroOwner->GetActorForwardVector().GetSafeNormal2D();
     const FVector Right = HeroOwner->GetActorRightVector().GetSafeNormal2D();
-    const float ReachCm = SwingData.reach * 100.f;
+    const float ReachCm = SwingData.reach * 100.f + (bDashAttackActive ? 60.f : 0.f);
     const double MaxDistSq = FMath::Square(static_cast<double>(ReachCm + 35.f));
 
     // Draw sleek dual-edge cinematic blade-tip arc ribbon (no radial spoke fan)
@@ -820,6 +946,7 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
             AddMusou(10.f);
             ++ComboCount;
             ComboTimerRemaining = 3.2f;
+            UpdateComboFeverState();
             OnCalloutTriggered.Broadcast(EPoyingCalloutType::Deflect, 1.1f);
             if (UGameInstance* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr)
             {
@@ -953,6 +1080,10 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
         }
     }
 
+    if (bDashAttackActive)
+    {
+        Req.Damage = FMath::Max(1, FMath::RoundToInt(static_cast<float>(Req.Damage) * 1.35f));
+    }
     if (Req.bHeavyImpact && BoonComp.IsValid())
     {
         Req.Damage = FMath::Max(1, FMath::RoundToInt(Req.Damage * BoonComp->GetHeavyDamageScale()));
@@ -1006,6 +1137,7 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
     }
     ++ComboCount;
     ComboTimerRemaining = 3.2f;
+    UpdateComboFeverState();
     AddMusou(MoveAsset ? MoveAsset->MusouGainPerHit : (Req.bHeavyImpact ? 13.f : 9.f));
 
     if (CurrentMove == EPoyingMoveType::Musou || CurrentMove == EPoyingMoveType::C6_Finisher)
@@ -1062,9 +1194,23 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
 void UPoyingCombatComponent::TriggerJustDodge()
 {
     JustDodgeSurgeTimer = 1.4f;
+    JustDodgeSlowMoTimer = 0.38f;
     AddMusou(20.f);
+    AddMusou(MaxMusou * 0.18f);
     ++ComboCount;
     ComboTimerRemaining = 3.2f;
+    UpdateComboFeverState();
+    if (UWorld* World = GetWorld())
+    {
+        if (KillCamRemainingRealSeconds <= 0.f)
+        {
+            UGameplayStatics::SetGlobalTimeDilation(World, 0.32f);
+        }
+        if (HeroOwner.IsValid())
+        {
+            HeroOwner->CustomTimeDilation = 2.6f;
+        }
+    }
     OnCalloutTriggered.Broadcast(EPoyingCalloutType::JustDodge, 1.3f);
     if (UGameInstance* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr)
     {
@@ -1081,6 +1227,7 @@ void UPoyingCombatComponent::TriggerPerfectParry(const FVector& AttackerLocation
     AddMusou(25.f);
     ComboCount += 2;
     ComboTimerRemaining = 3.2f;
+    UpdateComboFeverState();
     TriggerCameraFovKick(5.f);
     OnCalloutTriggered.Broadcast(EPoyingCalloutType::Parry, 1.35f);
 

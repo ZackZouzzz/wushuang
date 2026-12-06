@@ -123,7 +123,7 @@ def spawn_campfire(actor_sub, prefix: str, center_xy, cube_mesh, cyl_mesh, spher
     plc = fire_light.point_light_component
     plc.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
     plc.set_light_color(unreal.LinearColor(1.0, 0.45, 0.12, 1.0))
-    plc.set_intensity(4200.0)
+    plc.set_intensity(900.0)
     plc.set_editor_property("attenuation_radius", 1100.0)
     plc.set_editor_property("cast_shadows", False)
 
@@ -247,7 +247,7 @@ def build_title_camp_map():
         plc = brazier.point_light_component
         plc.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
         plc.set_light_color(unreal.LinearColor(1.0, 0.50, 0.15, 1.0))
-        plc.set_intensity(2800.0)
+        plc.set_intensity(900.0)
         plc.set_editor_property("attenuation_radius", 850.0)
         plc.set_editor_property("cast_shadows", False)
 
@@ -354,7 +354,7 @@ def build_title_camp_map():
     sun.light_component.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
     sun.light_component.set_editor_property("atmosphere_sun_light", True)
     sun.light_component.set_editor_property("atmosphere_sun_light_index", 0)
-    sun.light_component.set_intensity(8.5)
+    sun.light_component.set_intensity(2.8)
     sun.light_component.set_light_color(unreal.LinearColor(1.0, 0.72, 0.42, 1.0))
 
     sky_atmo = actor_sub.spawn_actor_from_class(unreal.SkyAtmosphere, unreal.Vector(0.0, 0.0, 0.0))
@@ -364,7 +364,7 @@ def build_title_camp_map():
     sky_light.set_actor_label("SkyLight")
     sky_light.light_component.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
     sky_light.light_component.set_editor_property("real_time_capture", True)
-    sky_light.light_component.set_intensity(0.95)
+    sky_light.light_component.set_intensity(0.42)
     sky_light.light_component.set_editor_property("lower_hemisphere_is_black", False)
     sky_light.light_component.set_editor_property("lower_hemisphere_color", unreal.LinearColor(0.20, 0.14, 0.10, 1.0))
 
@@ -382,7 +382,9 @@ def build_title_camp_map():
         ("override_auto_exposure_max_brightness", True),
         ("auto_exposure_max_brightness", 1.0),
         ("override_auto_exposure_bias", True),
-        ("auto_exposure_bias", 0.35),
+        ("auto_exposure_bias", -1.2),
+        ("override_bloom_intensity", True),
+        ("bloom_intensity", 0.25),
     ]:
         try:
             pp_settings.set_editor_property(prop_name, prop_val)

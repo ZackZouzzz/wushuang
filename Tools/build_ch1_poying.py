@@ -410,7 +410,7 @@ def build_ch1_poying_map(existing, campaign_bps):
     sun.light_component.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
     sun.light_component.set_editor_property("atmosphere_sun_light", True)
     sun.light_component.set_editor_property("atmosphere_sun_light_index", 0)
-    sun.light_component.set_intensity(10.0)
+    sun.light_component.set_intensity(3.0)
     sun.light_component.set_light_color(unreal.LinearColor(1.0, 0.90, 0.76, 1.0))
 
     sky_atmo = actor_sub.spawn_actor_from_class(unreal.SkyAtmosphere, unreal.Vector(0.0, 0.0, 0.0))
@@ -420,7 +420,7 @@ def build_ch1_poying_map(existing, campaign_bps):
     sky_light.set_actor_label("SkyLight")
     sky_light.light_component.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
     sky_light.light_component.set_editor_property("real_time_capture", True)
-    sky_light.light_component.set_intensity(1.2)
+    sky_light.light_component.set_intensity(0.45)
     sky_light.light_component.set_editor_property("lower_hemisphere_is_black", False)
     sky_light.light_component.set_editor_property("lower_hemisphere_color", unreal.LinearColor(0.28, 0.24, 0.20, 1.0))
 
@@ -439,7 +439,9 @@ def build_ch1_poying_map(existing, campaign_bps):
         ("override_auto_exposure_max_brightness", True),
         ("auto_exposure_max_brightness", 1.0),
         ("override_auto_exposure_bias", True),
-        ("auto_exposure_bias", 0.5),
+        ("auto_exposure_bias", -1.2),
+        ("override_bloom_intensity", True),
+        ("bloom_intensity", 0.25),
     ]:
         try:
             pp_settings.set_editor_property(prop_name, prop_val)
@@ -468,7 +470,7 @@ def build_ch1_poying_map(existing, campaign_bps):
         plc = brazier.point_light_component
         plc.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
         plc.set_light_color(unreal.LinearColor(1.0, 0.48, 0.14, 1.0))
-        plc.set_intensity(3200.0)
+        plc.set_intensity(850.0)
         plc.set_editor_property("attenuation_radius", 950.0)
         plc.set_editor_property("cast_shadows", False)
 

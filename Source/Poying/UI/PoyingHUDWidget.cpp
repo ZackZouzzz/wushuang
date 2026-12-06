@@ -4,6 +4,8 @@
 #include "Components/Border.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
 #include "Components/ProgressBar.h"
 #include "Components/SizeBox.h"
 #include "Components/SlateWrapperTypes.h"
@@ -13,6 +15,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
+#include "UI/PoyingMinimapWidget.h"
 #include "World/PoyingDrillArenaDirector.h"
 #include "World/PoyingStageDirector.h"
 
@@ -143,7 +146,21 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         }
     }
 
-    // Top-right (Y = 76): Combo counter (shifted below KO counter so they never overlap)
+    // Top-right (Y = 78): 168x168 Tactical Minimap Radar (neatly below KO counter)
+    MinimapWidget = WidgetTree->ConstructWidget<UPoyingMinimapWidget>(UPoyingMinimapWidget::StaticClass(), TEXT("TacticalMinimap"));
+    if (MinimapWidget)
+    {
+        MinimapWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
+        if (UCanvasPanelSlot* MinimapSlot = RootCanvas->AddChildToCanvas(MinimapWidget))
+        {
+            MinimapSlot->SetAnchors(FAnchors(1.f, 0.f, 1.f, 0.f));
+            MinimapSlot->SetAlignment(FVector2D(1.f, 0.f));
+            MinimapSlot->SetPosition(FVector2D(-36.f, 78.f));
+            MinimapSlot->SetSize(FVector2D(168.f, 168.f));
+        }
+    }
+
+    // Top-right (Y = 258): Combo counter (below tactical minimap so they never overlap)
     ComboText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ComboText"));
     if (ComboText)
     {
@@ -154,7 +171,7 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         {
             ComboSlot->SetAnchors(FAnchors(1.f, 0.f, 1.f, 0.f));
             ComboSlot->SetAlignment(FVector2D(1.f, 0.f));
-            ComboSlot->SetPosition(FVector2D(-36.f, 76.f));
+            ComboSlot->SetPosition(FVector2D(-36.f, 258.f));
             ComboSlot->SetAutoSize(true);
         }
     }
@@ -184,7 +201,77 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         }
     }
 
-    // Top-center (Y = 58): Boss Health Bar panel (collapsed by default)
+    // Top-center (Y = 56): Battlefield Morale tug-of-war bar (visible in Campaign stages)
+    MoraleBarContainer = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("MoraleBarContainer"));
+    if (MoraleBarContainer)
+    {
+        MoraleBarContainer->SetBrushColor(FLinearColor(0.04f, 0.04f, 0.06f, 0.64f));
+        MoraleBarContainer->SetPadding(FMargin(10.f, 4.f));
+        MoraleBarContainer->SetVisibility(ESlateVisibility::Collapsed);
+
+        if (UHorizontalBox* MoraleBox = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("MoraleBox")))
+        {
+            MoraleBox->SetVisibility(ESlateVisibility::HitTestInvisible);
+
+            if (UTextBlock* AllyLabel = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("AllyMoraleLabel")))
+            {
+                StyleHUDText(AllyLabel, 12, true, FLinearColor(0.42f, 0.80f, 1.0f, 1.f), FVector2D(1.f, 1.f));
+                AllyLabel->SetText(NSLOCTEXT("PoyingHUD", "AllyMorale", "我军"));
+                if (UHorizontalBoxSlot* AllySlot = MoraleBox->AddChildToHorizontalBox(AllyLabel))
+                {
+                    AllySlot->SetVerticalAlignment(VAlign_Center);
+                    AllySlot->SetPadding(FMargin(0.f, 0.f, 8.f, 0.f));
+                }
+            }
+
+            if (USizeBox* MoraleSizeBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("MoraleBarSizeBox")))
+            {
+                MoraleSizeBox->SetWidthOverride(240.f);
+                MoraleSizeBox->SetHeightOverride(10.f);
+                MoraleSizeBox->SetVisibility(ESlateVisibility::HitTestInvisible);
+
+                MoraleBar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), TEXT("MoraleBar"));
+                if (MoraleBar)
+                {
+                    FProgressBarStyle MoraleStyle = MoraleBar->GetWidgetStyle();
+                    MoraleStyle.BackgroundImage.TintColor = FSlateColor(FLinearColor(0.84f, 0.16f, 0.16f, 0.96f));
+                    MoraleBar->SetWidgetStyle(MoraleStyle);
+                    MoraleBar->SetFillColorAndOpacity(FLinearColor(0.28f, 0.72f, 0.98f, 1.f));
+                    MoraleBar->SetPercent(0.5f);
+                    MoraleBar->SetVisibility(ESlateVisibility::HitTestInvisible);
+                    MoraleSizeBox->AddChild(MoraleBar);
+                }
+
+                if (UHorizontalBoxSlot* BarSlot = MoraleBox->AddChildToHorizontalBox(MoraleSizeBox))
+                {
+                    BarSlot->SetVerticalAlignment(VAlign_Center);
+                }
+            }
+
+            if (UTextBlock* EnemyLabel = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("EnemyMoraleLabel")))
+            {
+                StyleHUDText(EnemyLabel, 12, true, FLinearColor(0.96f, 0.34f, 0.28f, 1.f), FVector2D(1.f, 1.f));
+                EnemyLabel->SetText(NSLOCTEXT("PoyingHUD", "EnemyMorale", "敌军"));
+                if (UHorizontalBoxSlot* EnemySlot = MoraleBox->AddChildToHorizontalBox(EnemyLabel))
+                {
+                    EnemySlot->SetVerticalAlignment(VAlign_Center);
+                    EnemySlot->SetPadding(FMargin(8.f, 0.f, 0.f, 0.f));
+                }
+            }
+
+            MoraleBarContainer->SetContent(MoraleBox);
+        }
+
+        if (UCanvasPanelSlot* MoraleSlot = RootCanvas->AddChildToCanvas(MoraleBarContainer))
+        {
+            MoraleSlot->SetAnchors(FAnchors(0.5f, 0.f, 0.5f, 0.f));
+            MoraleSlot->SetAlignment(FVector2D(0.5f, 0.f));
+            MoraleSlot->SetPosition(FVector2D(0.f, 56.f));
+            MoraleSlot->SetAutoSize(true);
+        }
+    }
+
+    // Top-center (Y = 86): Boss Health Bar panel (collapsed by default)
     BossBarContainer = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("BossBarContainer"));
     if (BossBarContainer)
     {
@@ -262,7 +349,7 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         {
             BossSlot->SetAnchors(FAnchors(0.5f, 0.f, 0.5f, 0.f));
             BossSlot->SetAlignment(FVector2D(0.5f, 0.f));
-            BossSlot->SetPosition(FVector2D(0.f, 58.f));
+            BossSlot->SetPosition(FVector2D(0.f, 86.f));
             BossSlot->SetAutoSize(true);
         }
     }
@@ -278,7 +365,7 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         {
             CalloutSlot->SetAnchors(FAnchors(0.5f, 0.f, 0.5f, 0.f));
             CalloutSlot->SetAlignment(FVector2D(0.5f, 0.f));
-            CalloutSlot->SetPosition(FVector2D(0.f, 144.f));
+            CalloutSlot->SetPosition(FVector2D(0.f, 172.f));
             CalloutSlot->SetAutoSize(true);
         }
     }
@@ -324,9 +411,9 @@ void UPoyingHUDWidget::BuildDefaultLayout()
             VictoryHintText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("VictoryHintText"));
             if (VictoryHintText)
             {
-                StyleHUDText(VictoryHintText, 16, false, FLinearColor(0.94f, 0.88f, 0.74f, 0.95f), FVector2D(1.5f, 1.5f));
+                StyleHUDText(VictoryHintText, 18, false, FLinearColor(0.96f, 0.90f, 0.76f, 0.98f), FVector2D(1.5f, 1.5f));
                 VictoryHintText->SetJustification(ETextJustify::Center);
-                VictoryHintText->SetText(NSLOCTEXT("PoyingHUD", "VictoryHint", "按 R 重新挑战"));
+                VictoryHintText->SetText(NSLOCTEXT("PoyingHUD", "VictoryHint", "[R] 再战本关   |   [ESC] 返回主菜单"));
                 if (UVerticalBoxSlot* HintSlot = VictoryBox->AddChildToVerticalBox(VictoryHintText))
                 {
                     HintSlot->SetHorizontalAlignment(HAlign_Center);
@@ -345,6 +432,39 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         }
     }
 
+    // Lower-middle center: Execution Finisher prompt (collapsed by default)
+    ExecutionPromptContainer = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ExecutionPromptContainer"));
+    if (ExecutionPromptContainer)
+    {
+        ExecutionPromptContainer->SetBrushColor(FLinearColor(0.14f, 0.08f, 0.02f, 0.78f));
+        ExecutionPromptContainer->SetPadding(FMargin(24.f, 10.f));
+        ExecutionPromptContainer->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
+        ExecutionPromptContainer->SetVisibility(ESlateVisibility::Collapsed);
+
+        ExecutionPromptText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ExecutionPromptText"));
+        if (ExecutionPromptText)
+        {
+            StyleHUDText(ExecutionPromptText, 24, true, FLinearColor(1.0f, 0.82f, 0.18f, 1.0f), FVector2D(2.f, 2.f));
+            FSlateFontInfo ExecutionFontInfo = ExecutionPromptText->GetFont();
+            ExecutionFontInfo.OutlineSettings.OutlineSize = 2;
+            ExecutionFontInfo.OutlineSettings.OutlineColor = FLinearColor(0.14f, 0.02f, 0.02f, 0.96f);
+            ExecutionPromptText->SetFont(ExecutionFontInfo);
+            ExecutionPromptText->SetJustification(ETextJustify::Center);
+            ExecutionPromptText->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
+            ExecutionPromptText->SetText(NSLOCTEXT("PoyingHUD", "ExecutionPrompt", "【按 F 键 · 无双处决！】"));
+            ExecutionPromptText->SetVisibility(ESlateVisibility::Collapsed);
+            ExecutionPromptContainer->SetContent(ExecutionPromptText);
+        }
+
+        if (UCanvasPanelSlot* ExecutionSlot = RootCanvas->AddChildToCanvas(ExecutionPromptContainer))
+        {
+            ExecutionSlot->SetAnchors(FAnchors(0.5f, 0.72f, 0.5f, 0.72f));
+            ExecutionSlot->SetAlignment(FVector2D(0.5f, 0.5f));
+            ExecutionSlot->SetPosition(FVector2D(0.f, 0.f));
+            ExecutionSlot->SetAutoSize(true);
+        }
+    }
+
     // Bottom-center: Control hints
     if (UBorder* HintsBackdrop = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("HintsBackdrop")))
     {
@@ -360,7 +480,7 @@ void UPoyingHUDWidget::BuildDefaultLayout()
             ControlHintsText->SetText(NSLOCTEXT(
                 "PoyingHUD",
                 "ControlHints",
-                "WASD 移动 | 鼠标 视角 | J/左键 轻斩 | K/右键 横扫 | Space 闪避 | E 弹反 | L 无双 | Q 切兵器 | F 锁定 | R 重置 | Tab 切换演武规模"));
+                "WASD 移动 | 鼠标 视角 | J/左键 轻斩 | K/右键 横扫 | Space 闪避 | E 弹反 | L 无双 | M 唤马 | Q 切兵器 | F 破韧处决/锁定 | R 重置 | Tab 切换演武规模"));
             HintsBackdrop->SetContent(ControlHintsText);
         }
 
@@ -420,7 +540,18 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
             MusouBar->SetPercent(DisplayedMusouPercent);
         }
 
-        UpdateWeaponStyle(BoundHero->GetWeaponStyle());
+        if (BoundHero->IsMounted())
+        {
+            if (WeaponStyleText)
+            {
+                WeaponStyleText->SetText(NSLOCTEXT("PoyingHUD", "MountedIndicator", "【铁骑冲阵】 M 下马"));
+                WeaponStyleText->SetColorAndOpacity(FSlateColor(FLinearColor(1.0f, 0.78f, 0.18f, 1.f)));
+            }
+        }
+        else
+        {
+            UpdateWeaponStyle(BoundHero->GetWeaponStyle());
+        }
 
         if (BoundCombat.IsValid())
         {
@@ -482,10 +613,32 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
     const float FrameTimeMs = SafeDelta * 1000.f;
     const FString PerfBadge = FString::Printf(TEXT("%d FPS · %.1fms"), SmoothedFPS, FrameTimeMs);
 
-    // Update live Stage Objective & Victory overlay
+    // Update live Stage Objective, Battlefield Morale Bar & Victory overlay
     FText ObjectiveBase;
     if (CachedStageDirector.IsValid())
     {
+        if (MoraleBarContainer)
+        {
+            MoraleBarContainer->SetVisibility(ESlateVisibility::HitTestInvisible);
+        }
+        if (MoraleBar)
+        {
+            const float AllyMorale = FMath::Max(0.f, CachedStageDirector->GetAllyMorale());
+            const float EnemyMorale = FMath::Max(0.f, CachedStageDirector->GetEnemyMorale());
+            const float TotalMorale = AllyMorale + EnemyMorale;
+            const float TargetMoraleRatio = TotalMorale > KINDA_SMALL_NUMBER
+                ? FMath::Clamp(AllyMorale / TotalMorale, 0.f, 1.f)
+                : 0.5f;
+            DisplayedMoraleRatio = FMath::FInterpTo(DisplayedMoraleRatio, TargetMoraleRatio, InDeltaTime, 8.f);
+            MoraleBar->SetPercent(DisplayedMoraleRatio);
+
+            // Shift fill toward radiant gold when Ally morale dominates (>70%)
+            const FLinearColor MoraleFillColor = DisplayedMoraleRatio >= 0.70f
+                ? FLinearColor(0.96f, 0.78f, 0.24f, 1.f)
+                : FLinearColor(0.28f, 0.72f, 0.98f, 1.f);
+            MoraleBar->SetFillColorAndOpacity(MoraleFillColor);
+        }
+
         if (CachedStageDirector->IsVictory())
         {
             ObjectiveBase = NSLOCTEXT("PoyingHUD", "ObjVictory", "破营大捷！按 R 重开");
@@ -531,6 +684,10 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
     }
     else if (CachedDrillDirector.IsValid())
     {
+        if (MoraleBarContainer)
+        {
+            MoraleBarContainer->SetVisibility(ESlateVisibility::Collapsed);
+        }
         switch (CachedDrillDirector->GetActivePreset())
         {
         case EPoyingDrillPreset::Musou100:
@@ -553,6 +710,51 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
     else
     {
         UpdateStageObjective(FText::FromString(PerfBadge));
+    }
+
+    // Update Execution Finisher prompt when a poise-broken enemy is within range
+    const bool bShowExecutionPrompt = BoundHero.IsValid()
+        && BoundHero->IsAlive()
+        && !bVictoryBannerShown
+        && BoundHero->HasExecutableEnemyNearby();
+
+    if (bShowExecutionPrompt)
+    {
+        const float PulseTime = static_cast<float>(World->GetTimeSeconds());
+        const float PulseWave = FMath::Sin(PulseTime * 9.f);
+        const float PulseScale = 1.0f + 0.08f * PulseWave;
+        const float PulseOpacity = 0.88f + 0.12f * (0.5f + 0.5f * PulseWave);
+
+        if (ExecutionPromptContainer)
+        {
+            ExecutionPromptContainer->SetVisibility(ESlateVisibility::HitTestInvisible);
+            ExecutionPromptContainer->SetRenderScale(FVector2D(PulseScale, PulseScale));
+            ExecutionPromptContainer->SetRenderOpacity(PulseOpacity);
+        }
+        if (ExecutionPromptText)
+        {
+            ExecutionPromptText->SetVisibility(ESlateVisibility::HitTestInvisible);
+            if (!ExecutionPromptContainer)
+            {
+                ExecutionPromptText->SetRenderScale(FVector2D(PulseScale, PulseScale));
+                ExecutionPromptText->SetRenderOpacity(PulseOpacity);
+            }
+        }
+    }
+    else
+    {
+        if (ExecutionPromptContainer)
+        {
+            ExecutionPromptContainer->SetVisibility(ESlateVisibility::Collapsed);
+            ExecutionPromptContainer->SetRenderScale(FVector2D(1.f, 1.f));
+            ExecutionPromptContainer->SetRenderOpacity(1.f);
+        }
+        if (ExecutionPromptText)
+        {
+            ExecutionPromptText->SetVisibility(ESlateVisibility::Collapsed);
+            ExecutionPromptText->SetRenderScale(FVector2D(1.f, 1.f));
+            ExecutionPromptText->SetRenderOpacity(1.f);
+        }
     }
 
     // Periodic scan (every 0.15s) for living Camp General or Banner Captain
@@ -606,6 +808,10 @@ void UPoyingHUDWidget::BindToHero(APoyingHeroCharacter* Hero)
     BoundHero = Hero;
     bVitalsInitialized = false;
     LastDisplayedKO = -1;
+    if (MinimapWidget)
+    {
+        MinimapWidget->SetTrackedHero(Hero);
+    }
     if (!Hero)
     {
         return;
@@ -717,6 +923,7 @@ void UPoyingHUDWidget::UpdateWeaponStyle(EPoyingWeaponStyle Style)
         WeaponStyleText->SetText(Style == EPoyingWeaponStyle::TwinHalberd
             ? NSLOCTEXT("PoyingHUD", "StyleHalberd", "烈风双戟")
             : NSLOCTEXT("PoyingHUD", "StyleGuandao", "青龙长刀"));
+        WeaponStyleText->SetColorAndOpacity(FSlateColor(FLinearColor(0.98f, 0.90f, 0.70f, 1.f)));
     }
 }
 
@@ -802,5 +1009,31 @@ void UPoyingHUDWidget::ShowVictoryOverlay(const FString& RankLetter)
             StampColor = FLinearColor(0.76f, 0.84f, 0.90f, 1.f);
         }
         VictoryRankStampText->SetColorAndOpacity(FSlateColor(StampColor));
+    }
+
+    if (VictoryHintText)
+    {
+        if (CachedStageDirector.IsValid())
+        {
+            const int32 TotalKills = CachedStageDirector->GetTotalKills();
+            const int32 BestCombo = CachedStageDirector->GetBestCombo();
+            const int32 DamageTaken = CachedStageDirector->GetTotalDamageTaken();
+            const int32 ElapsedTotalSec = FMath::Max(0, FMath::RoundToInt(CachedStageDirector->GetCampaignElapsedTime()));
+            const int32 ElapsedMinutes = ElapsedTotalSec / 60;
+            const int32 ElapsedSeconds = ElapsedTotalSec % 60;
+
+            const FString BattleReport = FString::Printf(
+                TEXT("击破敌军: %d   |   最高连斩: %d\n通关耗时: %02d:%02d   |   受击次数: %d\n[R] 再战本关   |   [ESC] 返回主菜单"),
+                TotalKills,
+                BestCombo,
+                ElapsedMinutes,
+                ElapsedSeconds,
+                DamageTaken);
+            VictoryHintText->SetText(FText::FromString(BattleReport));
+        }
+        else
+        {
+            VictoryHintText->SetText(NSLOCTEXT("PoyingHUD", "VictoryHintFallback", "[R] 再战本关   |   [ESC] 返回主菜单"));
+        }
     }
 }

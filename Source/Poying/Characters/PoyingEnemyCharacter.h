@@ -5,6 +5,8 @@
 #include "Data/PoyingEnemyDataAsset.h"
 #include "PoyingEnemyCharacter.generated.h"
 
+class UAnimSequence;
+
 USTRUCT(BlueprintType)
 struct FPoyingHitRequest
 {
@@ -84,6 +86,9 @@ public:
     void ApplyParryStagger(const FVector& PushDirection, float StunDuration = 1.15f);
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void ReceiveExecutionFinisher(AActor* Attacker, int32 ExecutionDamage, const FVector& LaunchImpulse);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
     void SetAttackTelegraphActive(bool bActive);
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
@@ -128,6 +133,12 @@ public:
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
     float GetPoisePercent() const { return MaxPoise > KINDA_SMALL_NUMBER ? FMath::Clamp(CurrentPoise / MaxPoise, 0.f, 1.f) : 0.f; }
 
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    float GetHealthRatio() const { return MaxHP > 0 ? static_cast<float>(CurrentHP) / static_cast<float>(MaxHP) : 0.f; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsExecutable() const;
+
     UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
     FOnPoyingEnemyDefeated OnEnemyDefeated;
 
@@ -137,6 +148,22 @@ protected:
     void InitPoiseForRole();
     void ApplyRoleVisuals();
     void PlayMontageSafe(UAnimMontage* Montage);
+    void UpdateEnemyAnimation();
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> IdleAnim;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> WalkAnim;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> RunAnim;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> AttackAnim;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> HitAnim;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Enemy")
     TObjectPtr<UPoyingEnemyDataAsset> EnemyData;
@@ -180,6 +207,9 @@ protected:
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> ShieldVisualMID;
 
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> ForgedIronWeaponMID;
+
 private:
     float FallbackTelegraphRemaining = 0.f;
     bool bBossChargingWindup = false;
@@ -189,4 +219,5 @@ private:
     bool bBossChargeHitHero = false;
     float TimeSinceLastHit = 0.f;
     bool bChainKnockedThisFlight = false;
+    TWeakObjectPtr<UAnimSequence> ActiveEnemyAnim;
 };

@@ -24,8 +24,8 @@ if not exist "%PROJECT%" (
     exit /b 1
 )
 
-echo [Step 1/1] Running BuildCookRun (Cook + Build + Stage + Pak + Archive)...
-call "%RUNUAT%" BuildCookRun -project="%PROJECT%" -noP4 -platform=Win64 -clientconfig=Development -cook -allmaps -build -stage -pak -archive -archivedirectory="%ARCHIVE_DIR%"
+echo [Step 1/1] Running BuildCookRun (Cook + Build + Stage + Pak + Prereqs + Archive)...
+call "%RUNUAT%" BuildCookRun -project="%PROJECT%" -noP4 -platform=Win64 -clientconfig=Development -cook -allmaps -build -stage -pak -prereqs -archive -archivedirectory="%ARCHIVE_DIR%"
 set "EXIT_CODE=%ERRORLEVEL%"
 
 echo.

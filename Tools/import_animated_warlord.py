@@ -47,7 +47,7 @@ TEXTURE_SPECS = (
     },
 )
 
-DEST_ROOT_PATH = "/Game/Poying/Characters/Warlord"
+DEST_ROOT_PATH = "/Game/Poying/Characters/WarlordV2"
 DEST_TEXTURES_PATH = f"{DEST_ROOT_PATH}/Textures"
 PBR_MATERIAL_NAME = "M_Warlord_PBR"
 PBR_MATERIAL_PATH = f"{DEST_ROOT_PATH}/{PBR_MATERIAL_NAME}"
@@ -66,12 +66,18 @@ LEGACY_STATIC_MESH_PROPS = (
 )
 
 ANIM_SLOT_KEYWORDS = (
-    ("idle_anim", ("idle", "stand")),
-    ("run_anim", ("run", "walk", "sprint")),
-    ("light_attack_anim", ("slash", "attack", "strike", "swing", "punch", "combo")),
-    ("heavy_attack_anim", ("heavy", "spin", "cleave", "kick")),
-    ("dodge_anim", ("dodge", "roll", "dash", "evade")),
-    ("musou_anim", ("musou", "ult", "special", "spin")),
+    ("idle_anim", ("idle_11", "idle", "stand")),
+    ("run_anim", ("running", "run", "walk", "sprint")),
+    ("light_attack_anim", ("01a24ba2", "double_combo", "slash", "attack", "strike", "swing")),
+    ("light_attack_anim_2", ("double_combo", "combo_attack", "slash", "attack")),
+    ("light_attack_anim_3", ("triple_combo", "double_combo", "slash", "attack")),
+    ("jump_attack_anim", ("01a24bad", "jump", "air")),
+    ("guard_break_anim", ("01a24baf", "guard_break", "overhead", "cleave")),
+    ("heavy_attack_anim", ("01a24baf", "triple_combo", "heavy", "spin", "cleave")),
+    ("dodge_anim", ("roll_dodge", "dodge", "roll", "dash", "evade")),
+    ("musou_anim", ("__1", "standard_forward_charge", "head_down_charge", "musou", "ult")),
+    ("hit_react_anim", ("hit_reaction", "hit", "react", "impact")),
+    ("death_anim", ("electrocuted_fall", "fall", "death", "die", "dying")),
 )
 
 
@@ -101,6 +107,8 @@ def import_warlord_fbx() -> list:
     if not os.path.isfile(FBX_SOURCE_PATH):
         raise RuntimeError(f"Missing FBX source file: {FBX_SOURCE_PATH}")
 
+    if unreal.EditorAssetLibrary.does_directory_exist(DEST_ROOT_PATH):
+        unreal.EditorAssetLibrary.delete_directory(DEST_ROOT_PATH)
     ensure_directory(DEST_ROOT_PATH)
 
     options = unreal.FbxImportUI()
@@ -363,7 +371,7 @@ def log_skeleton_bones(mesh_comp, skel_mesh: unreal.SkeletalMesh, max_bones: int
 
 
 def match_animations(anim_sequences: list) -> dict:
-    """Match imported UAnimSequences to the 6 hero CDO animation slots using keyword
+    """Match imported UAnimSequences to the 12 hero CDO animation slots using keyword
     priority, falling back to available sequences so every slot is populated.
     """
     matched = {}
@@ -484,6 +492,34 @@ def wire_hero_blueprint(
 
 
 def main() -> None:
+    wire_only = (
+        os.environ.get("POYING_WIRE_ONLY") == "1"
+        and unreal.EditorAssetLibrary.does_directory_exist(DEST_ROOT_PATH)
+    )
+    if wire_only:
+        log_info(
+            f"POYING_WIRE_ONLY=1 and '{DEST_ROOT_PATH}' exists: "
+            "skipping FBX/texture import and wiring existing assets onto BP_PoyingHero."
+        )
+        _, skel_mesh, anim_sequences = scan_warlord_assets()
+        if unreal.EditorAssetLibrary.does_asset_exist(PBR_MATERIAL_PATH):
+            pbr_mat = unreal.EditorAssetLibrary.load_asset(PBR_MATERIAL_PATH)
+            if isinstance(pbr_mat, unreal.Material):
+                assign_material_to_skeletal_mesh(skel_mesh, pbr_mat)
+            else:
+                log_warn(
+                    f"Existing asset at '{PBR_MATERIAL_PATH}' is not a Material: {pbr_mat}"
+                )
+        else:
+            log_warn(
+                f"Material '{PBR_MATERIAL_PATH}' not found during wire-only pass; "
+                "keeping existing SkeletalMesh materials."
+            )
+        scale_factor = compute_scale_and_log_bounds(skel_mesh)
+        wire_hero_blueprint(skel_mesh, scale_factor, anim_sequences)
+        log_info("Completed wire-only Warlord wiring onto BP_PoyingHero.")
+        return
+
     import_warlord_fbx()
     textures = import_pbr_textures()
     pbr_mat = build_pbr_material(textures)

@@ -53,6 +53,7 @@ public:
     UPoyingCombatComponent();
 
     virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
@@ -98,10 +99,16 @@ public:
     bool IsSteeringWindowOpen() const { return bSteeringWindowOpen; }
 
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsComboFeverActive() const { return bComboFeverActive; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsDashAttackActive() const { return bDashAttackActive; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
     float GetMoveElapsedSeconds() const { return MoveElapsedSeconds; }
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
-    void ResetComboOnDamage() { ComboCount = 0; ComboTimerRemaining = 0.f; }
+    void ResetComboOnDamage();
 
     UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
     FOnPoyingSwingStarted OnSwingStarted;
@@ -120,6 +127,7 @@ protected:
     void ExecuteMove(EPoyingCombatInput InputKey);
     bool HasAirborneEnemyNearby() const;
     void StartBossKillCam(float RealDurationSeconds = 0.45f, float GlobalDilation = 0.2f);
+    void UpdateComboFeverState();
     void TriggerCameraFovKick(float KickDeltaDeg);
     void TriggerCameraShake(float MagnitudeCm, float DurationSeconds);
     void TickFallbackMove(float DeltaTime);
@@ -156,6 +164,9 @@ protected:
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|State")
     int32 TotalKO = 0;
 
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|State")
+    bool bComboFeverActive = false;
+
 private:
     TWeakObjectPtr<APoyingHeroCharacter> HeroOwner;
     TWeakObjectPtr<UCameraComponent> HeroCamera;
@@ -174,6 +185,8 @@ private:
     float PrevMoveElapsed = 0.f;
     float ComboTimerRemaining = 0.f;
     float JustDodgeSurgeTimer = 0.f;
+    float JustDodgeSlowMoTimer = 0.f;
+    float DashAttackWindowTimer = 0.f;
     float KillCamRemainingRealSeconds = 0.f;
     float BaseCameraFov = 75.f;
     float CurrentFovKickOffset = 0.f;
@@ -185,6 +198,7 @@ private:
     bool bComboWindowOpen = false;
     bool bSteeringWindowOpen = false;
     bool bSurgeActive = false;
+    bool bDashAttackActive = false;
     bool bUsingFallbackMoveTimer = false;
 
     FVector FallbackDodgeDir = FVector::ForwardVector;

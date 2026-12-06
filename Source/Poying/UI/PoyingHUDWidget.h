@@ -9,6 +9,7 @@
 class APoyingDrillArenaDirector;
 class APoyingStageDirector;
 class UBorder;
+class UPoyingMinimapWidget;
 class UProgressBar;
 class UTextBlock;
 
@@ -69,6 +70,15 @@ protected:
     TObjectPtr<UProgressBar> MusouBar;
 
     UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UBorder> MoraleBarContainer;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UProgressBar> MoraleBar;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UPoyingMinimapWidget> MinimapWidget;
+
+    UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UBorder> BossBarContainer;
 
     UPROPERTY(meta = (BindWidgetOptional))
@@ -88,6 +98,12 @@ protected:
 
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UTextBlock> CalloutText;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UBorder> ExecutionPromptContainer;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UTextBlock> ExecutionPromptText;
 
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UTextBlock> StageObjectiveText;
@@ -119,6 +135,7 @@ private:
     float CalloutRemainingSeconds = 0.f;
     float DisplayedHealthPercent = 1.f;
     float DisplayedMusouPercent = 0.f;
+    float DisplayedMoraleRatio = 0.5f;
     float BossScanAccumulator = 0.15f;
     float DirectorScanAccumulator = 0.25f;
     bool bVitalsInitialized = false;

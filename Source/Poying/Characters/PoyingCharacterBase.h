@@ -66,6 +66,17 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Sockets")
     FName SecondaryWeaponSocketName = TEXT("hand_l_weapon");
 
+    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Poying|Weapons")
+    FVector WeaponHandLocationOffset = FVector::ZeroVector;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Poying|Weapons")
+    FRotator WeaponHandRotationOffset = FRotator::ZeroRotator;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Poying|Weapons")
+    float WeaponHandleGripShiftCm = 52.f;
+
+    void ApplyWeaponHandleGripOffset(UStaticMeshComponent* WeaponComp, float ShiftTowardsBladeCm);
+
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Components")
     TObjectPtr<UStaticMeshComponent> BodyVisualMesh;
 
