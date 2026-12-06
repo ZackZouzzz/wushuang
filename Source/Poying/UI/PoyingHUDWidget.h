@@ -6,10 +6,13 @@
 #include "Combat/PoyingCombatComponent.h"
 #include "PoyingHUDWidget.generated.h"
 
+class APoyingDrillArenaDirector;
+class APoyingStageDirector;
+class UBorder;
 class UProgressBar;
 class UTextBlock;
 
-UCLASS(Abstract)
+UCLASS()
 class POYING_API UPoyingHUDWidget : public UUserWidget
 {
     GENERATED_BODY()
@@ -40,17 +43,30 @@ public:
     void BP_OnCalloutShown(EPoyingCalloutType CalloutType, const FText& DisplayText, float DurationSeconds);
 
 protected:
+    virtual TSharedRef<SWidget> RebuildWidget() override;
+    virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
+
+    void BuildDefaultLayout();
+
     UFUNCTION()
     void HandleCombatCallout(EPoyingCalloutType Callout, float Duration);
 
     UFUNCTION()
     void HandleCombatHit(AActor* Target, int32 Damage, bool bBlocked);
 
+    UFUNCTION()
+    void HandleCampaignVictory(int32 RankGrade, FString RankLetter);
+
+    void ShowVictoryOverlay(const FString& RankLetter);
+
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UProgressBar> HealthBar;
 
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UProgressBar> MusouBar;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UBorder> BossBarContainer;
 
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UProgressBar> BossHealthBar;
@@ -70,7 +86,33 @@ protected:
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UTextBlock> WeaponStyleText;
 
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UTextBlock> ControlHintsText;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UBorder> VictoryStampOverlay;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UTextBlock> VictoryTitleText;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UTextBlock> VictoryRankStampText;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UTextBlock> VictoryHintText;
+
 private:
     TWeakObjectPtr<APoyingHeroCharacter> BoundHero;
     TWeakObjectPtr<UPoyingCombatComponent> BoundCombat;
+    TWeakObjectPtr<APoyingStageDirector> CachedStageDirector;
+    TWeakObjectPtr<APoyingDrillArenaDirector> CachedDrillDirector;
+
+    float CalloutRemainingSeconds = 0.f;
+    float DisplayedHealthPercent = 1.f;
+    float DisplayedMusouPercent = 0.f;
+    float BossScanAccumulator = 0.15f;
+    float DirectorScanAccumulator = 0.25f;
+    bool bVitalsInitialized = false;
+    bool bVictoryBannerShown = false;
+    FString CachedVictoryRankLetter;
 };

@@ -1,5 +1,6 @@
 #include "AI/PoyingCrowdSubsystem.h"
 #include "Characters/PoyingEnemyCharacter.h"
+#include "Components/SkeletalMeshComponent.h"
 
 void UPoyingCrowdSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -128,7 +129,7 @@ FVector UPoyingCrowdSubsystem::ComputeOrbitMoveTarget(const APoyingEnemyCharacte
     const float DistMeters = FMath::Max(0.1f, ToHero.Size2D() * 0.01f);
 
     const camp::Vec StepMeters = camp::crowd::computeOrbitStep(
-        camp::Vec{ToHero.X * 0.01f, ToHero.Y * 0.01f},
+        camp::Vec{static_cast<float>(ToHero.X * 0.01), static_cast<float>(ToHero.Y * 0.01)},
         DistMeters,
         Slot,
         0.5f);
@@ -141,6 +142,42 @@ FVector UPoyingCrowdSubsystem::ComputeOrbitMoveTarget(const APoyingEnemyCharacte
         Target.Z = Enemy->GetActorLocation().Z;
     }
     return Target;
+}
+
+void UPoyingCrowdSubsystem::UpdateCrowdPerformanceBudgets(const FVector& HeroLocation)
+{
+    for (const TWeakObjectPtr<APoyingEnemyCharacter>& Ptr : RegisteredEnemies)
+    {
+        APoyingEnemyCharacter* Enemy = Ptr.Get();
+        if (!Enemy || !Enemy->IsAlive())
+        {
+            continue;
+        }
+        USkeletalMeshComponent* SkelMesh = Enemy->GetMesh();
+        if (!SkelMesh)
+        {
+            continue;
+        }
+
+        const float DistSq = FVector::DistSquared2D(HeroLocation, Enemy->GetActorLocation());
+        const bool bIsBoss = (Enemy->GetEnemyKind() == EPoyingEnemyKind::General || Enemy->GetEnemyKind() == EPoyingEnemyKind::Captain);
+
+        if (bIsBoss || DistSq <= FMath::Square(1000.f))
+        {
+            SkelMesh->SetComponentTickInterval(0.f);
+            SkelMesh->SetCastShadow(true);
+        }
+        else if (DistSq <= FMath::Square(1200.f))
+        {
+            SkelMesh->SetComponentTickInterval(0.033f); // 30 Hz skeletal tick beyond 10m
+            SkelMesh->SetCastShadow(true);
+        }
+        else
+        {
+            SkelMesh->SetComponentTickInterval(0.05f);  // 20 Hz skeletal tick + no dynamic shadow beyond 12m
+            SkelMesh->SetCastShadow(false);
+        }
+    }
 }
 
 void UPoyingCrowdSubsystem::PruneInvalidEntries()

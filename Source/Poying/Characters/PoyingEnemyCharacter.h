@@ -81,7 +81,16 @@ public:
     void ApplyParryStagger(const FVector& PushDirection, float StunDuration = 1.15f);
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
-    void SetAttackTelegraphActive(bool bActive) { bAttackTelegraphActive = bActive; }
+    void SetAttackTelegraphActive(bool bActive);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void ExecuteTelegraphedAttack();
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void StartTelegraphedAttack(float FallbackWindupSeconds = 0.65f);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void StartBossChargeRush(const FVector& TargetLocation);
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
     void SetVulnerableWindow(float DurationSeconds) { VulnerableRemaining = FMath::Max(VulnerableRemaining, DurationSeconds); }
@@ -99,6 +108,9 @@ public:
     bool IsAttackTelegraphActive() const { return bAttackTelegraphActive; }
 
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsBossCharging() const { return bBossChargingWindup || BossChargeActiveRemaining > 0.f; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
     EPoyingEnemyKind GetEnemyKind() const { return EnemyData ? EnemyData->EnemyKind : EPoyingEnemyKind::Infantry; }
 
     UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
@@ -107,6 +119,7 @@ public:
 protected:
     virtual void BeginPlay() override;
     void ApplyEnemyDataAsset();
+    void ApplyRoleVisuals();
     void PlayMontageSafe(UAnimMontage* Montage);
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Enemy")
@@ -132,4 +145,18 @@ protected:
 
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Enemy")
     bool bAttackTelegraphActive = false;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Enemy")
+    TSubclassOf<class APoyingProjectile> ArcherProjectileClass;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> ShieldVisualMID;
+
+private:
+    float FallbackTelegraphRemaining = 0.f;
+    bool bBossChargingWindup = false;
+    float BossChargeWindupRemaining = 0.f;
+    float BossChargeActiveRemaining = 0.f;
+    FVector BossChargeDir = FVector::ForwardVector;
+    bool bBossChargeHitHero = false;
 };

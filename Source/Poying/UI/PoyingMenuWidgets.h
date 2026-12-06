@@ -20,7 +20,7 @@ public:
     void QuitToDesktop();
 };
 
-UCLASS(Abstract)
+UCLASS()
 class POYING_API UPoyingPauseSettingsWidget : public UUserWidget
 {
     GENERATED_BODY()
@@ -30,6 +30,9 @@ public:
     void ResumeGameplay();
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Menu")
+    void RetryActiveStage();
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Menu")
     void ApplyDisplayPreset(EWindowMode::Type WindowMode, FIntPoint Resolution, float FrameRateLimit, bool bVSync, int32 QualityTier);
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Menu")
@@ -37,6 +40,10 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Menu")
     void QuitToDesktop();
+
+protected:
+    virtual TSharedRef<SWidget> RebuildWidget() override;
+    void BuildDefaultLayout();
 };
 
 UCLASS(Abstract)

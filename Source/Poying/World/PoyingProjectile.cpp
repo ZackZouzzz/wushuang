@@ -3,6 +3,7 @@
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
+#include "Kismet/GameplayStatics.h"
 
 APoyingProjectile::APoyingProjectile()
 {
@@ -29,6 +30,9 @@ void APoyingProjectile::LaunchInDirection(const FVector& Direction, float SpeedC
     Velocity = Dir * SpeedCm;
     TimeToLive = LifetimeSec;
     bActive = true;
+    SetActorHiddenInGame(false);
+    SetActorEnableCollision(true);
+    SetActorTickEnabled(true);
     SetActorRotation(Dir.Rotation());
 }
 
@@ -38,9 +42,17 @@ bool APoyingProjectile::DeflectByBlade()
     {
         return false;
     }
-    bActive = false;
-    Destroy();
+    DeactivateToPool();
     return true;
+}
+
+void APoyingProjectile::DeactivateToPool()
+{
+    bActive = false;
+    Velocity = FVector::ZeroVector;
+    SetActorHiddenInGame(true);
+    SetActorEnableCollision(false);
+    SetActorTickEnabled(false);
 }
 
 void APoyingProjectile::Tick(float DeltaSeconds)
@@ -55,8 +67,7 @@ void APoyingProjectile::Tick(float DeltaSeconds)
     TimeToLive -= DeltaSeconds;
     if (TimeToLive <= 0.f)
     {
-        bActive = false;
-        Destroy();
+        DeactivateToPool();
         return;
     }
 
@@ -69,11 +80,19 @@ void APoyingProjectile::Tick(float DeltaSeconds)
         FCollisionQueryParams Params(SCENE_QUERY_STAT(PoyingArrowStep), false, this);
         if (World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params))
         {
-            bActive = false;
-            Destroy();
+            DeactivateToPool();
             return;
         }
     }
 
-    SetActorLocation(End, true);
+    SetActorLocation(End, false);
+
+    if (APoyingHeroCharacter* Hero = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
+    {
+        if (Hero->IsAlive() && FVector::DistSquared2D(End, Hero->GetActorLocation()) <= FMath::Square(60.f))
+        {
+            Hero->ReceiveEnemyHit(Damage, End);
+            DeactivateToPool();
+        }
+    }
 }

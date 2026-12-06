@@ -5,6 +5,7 @@
 #include "PoyingStageDirector.generated.h"
 
 class APoyingCampGate;
+class APoyingDestructibleProp;
 class APoyingEnemyCharacter;
 
 USTRUCT(BlueprintType)
@@ -54,6 +55,12 @@ public:
     void RegisterStageEnemy(APoyingEnemyCharacter* Enemy, int32 StageTag);
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Stage")
+    void SpawnStageUnits(int32 StageIndex);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Stage")
+    void ClearStageActors();
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Stage")
     void EnterStage3Arena();
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Stage")
@@ -67,6 +74,12 @@ public:
 
     UFUNCTION(BlueprintPure, Category = "Poying|Stage")
     bool IsVictory() const { return bVictory; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Stage")
+    FString GetLastRankLetter() const { return LastRankLetter; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Stage")
+    FText GetStageObjectiveText() const;
 
     UPROPERTY(BlueprintAssignable, Category = "Poying|Stage")
     FOnPoyingStageChanged OnStageChanged;
@@ -86,6 +99,32 @@ protected:
 
     void SaveCheckpoint(int32 StageIdx, const FVector& SpawnLoc);
     int32 CountLivingEnemiesInStage(int32 StageTag) const;
+    APoyingEnemyCharacter* SpawnStageEnemy(TSubclassOf<APoyingEnemyCharacter> EnemyClass, const FVector& Location, const FRotator& Rotation, int32 StageTag);
+    APoyingDestructibleProp* SpawnStageProp(TSubclassOf<APoyingDestructibleProp> PropClass, const FVector& Location);
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Spawning")
+    TSubclassOf<APoyingEnemyCharacter> InfantryClass;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Spawning")
+    TSubclassOf<APoyingEnemyCharacter> ShieldClass;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Spawning")
+    TSubclassOf<APoyingEnemyCharacter> ArcherClass;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Spawning")
+    TSubclassOf<APoyingEnemyCharacter> CaptainClass;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Spawning")
+    TSubclassOf<APoyingEnemyCharacter> GeneralClass;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Spawning")
+    TSubclassOf<APoyingDestructibleProp> OilJarClass;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Spawning")
+    TSubclassOf<APoyingDestructibleProp> SupplyCrateBunClass;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Spawning")
+    TSubclassOf<APoyingDestructibleProp> SupplyCrateWineClass;
 
     UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Poying|Stage")
     TObjectPtr<APoyingCampGate> OuterCampGate;
@@ -122,7 +161,9 @@ protected:
 
 private:
     TMap<TWeakObjectPtr<APoyingEnemyCharacter>, int32> TrackedEnemyStages;
+    TArray<TWeakObjectPtr<AActor>> SpawnedStageActors;
 
+    FString LastRankLetter = TEXT("-");
     bool bBannerCaptured = false;
     bool bVictory = false;
     int32 ReinforceWavesLeft = 2;

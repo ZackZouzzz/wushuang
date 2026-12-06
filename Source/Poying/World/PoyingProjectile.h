@@ -24,6 +24,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Poying|Projectile")
     bool DeflectByBlade();
 
+    UFUNCTION(BlueprintCallable, Category = "Poying|Projectile")
+    void DeactivateToPool();
+
     UFUNCTION(BlueprintPure, Category = "Poying|Projectile")
     bool IsActiveProjectile() const { return bActive; }
 

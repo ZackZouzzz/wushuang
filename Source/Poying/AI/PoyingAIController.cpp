@@ -112,7 +112,7 @@ void APoyingAIController::TickCrowdUnit(APoyingEnemyCharacter* Enemy, APoyingHer
         if (AttackWaitRemaining <= 0.f && Crowd && Crowd->TryClaimAttackToken(Enemy))
         {
             StopMovement();
-            Enemy->SetAttackTelegraphActive(true);
+            Enemy->StartTelegraphedAttack(Enemy->GetEnemyKind() == EPoyingEnemyKind::Captain ? 0.68f : 0.62f);
             AttackWaitRemaining = (Enemy->GetEnemyKind() == EPoyingEnemyKind::Captain) ? 1.45f : AttackCooldownSeconds;
         }
         else if (Crowd)
@@ -162,13 +162,19 @@ void APoyingAIController::TickArcher(APoyingEnemyCharacter* Enemy, APoyingHeroCh
     if (AttackWaitRemaining <= 0.f && Crowd && Crowd->TryClaimAttackToken(Enemy))
     {
         StopMovement();
-        Enemy->SetAttackTelegraphActive(true);
+        Enemy->StartTelegraphedAttack(0.92f);
         AttackWaitRemaining = 2.45f;
     }
 }
 
 void APoyingAIController::TickBossGeneral(APoyingEnemyCharacter* Enemy, APoyingHeroCharacter* Hero, float DeltaSeconds)
 {
+    if (Enemy->IsBossCharging())
+    {
+        StopMovement();
+        return;
+    }
+
     const FVector HeroLoc = Hero->GetActorLocation();
     const float DistCm = FVector::Dist2D(Enemy->GetActorLocation(), HeroLoc);
     FaceTargetSmooth(Enemy, HeroLoc, DeltaSeconds, 5.f);
@@ -180,10 +186,18 @@ void APoyingAIController::TickBossGeneral(APoyingEnemyCharacter* Enemy, APoyingH
     }
 
     const bool bEnraged = Enemy->GetCurrentHP() <= (Enemy->GetMaxHP() * 3 / 5);
-    if (AttackWaitRemaining <= 0.f && ((bEnraged && DistCm > 310.f && DistCm < 820.f) || DistCm <= BossEngageRangeCm))
+    if (bEnraged && DistCm > 310.f && DistCm < 820.f && AttackWaitRemaining <= 0.f)
     {
         StopMovement();
-        Enemy->SetAttackTelegraphActive(true);
+        Enemy->StartBossChargeRush(HeroLoc);
+        AttackWaitRemaining = 2.6f;
+        return;
+    }
+
+    if (AttackWaitRemaining <= 0.f && DistCm <= BossEngageRangeCm)
+    {
+        StopMovement();
+        Enemy->StartTelegraphedAttack(0.82f);
         AttackWaitRemaining = bEnraged ? 1.45f : 1.65f;
         return;
     }

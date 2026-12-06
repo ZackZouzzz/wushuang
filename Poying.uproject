@@ -1,19 +1,39 @@
 {
-    "FileVersion": 3,
-    "EngineAssociation": "5.4",
-    "Category": "Games",
-    "Description": "Poying - Three Kingdoms Musou Action Game (UE 5.4 Mainline)",
-    "Modules": [
-        {
-            "Name": "Poying",
-            "Type": "Runtime",
-            "LoadingPhase": "Default"
-        }
-    ],
-    "Plugins": [
-        { "Name": "EnhancedInput", "Enabled": true },
-        { "Name": "Niagara", "Enabled": true },
-        { "Name": "MotionWarping", "Enabled": true },
-        { "Name": "ProceduralMeshComponent", "Enabled": true }
-    ]
+	"FileVersion": 3,
+	"EngineAssociation": "5.8",
+	"Category": "Games",
+	"Description": "Poying - Three Kingdoms Musou Action Game (UE 5.4 Mainline)",
+	"Modules": [
+		{
+			"Name": "Poying",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "EnhancedInput",
+			"Enabled": true
+		},
+		{
+			"Name": "Niagara",
+			"Enabled": true
+		},
+		{
+			"Name": "MotionWarping",
+			"Enabled": true
+		},
+		{
+			"Name": "ProceduralMeshComponent",
+			"Enabled": true
+		},
+		{
+			"Name": "PythonScriptPlugin",
+			"Enabled": true
+		},
+		{
+			"Name": "EditorScriptingUtilities",
+			"Enabled": true
+		}
+	]
 }

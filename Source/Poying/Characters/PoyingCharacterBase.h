@@ -4,6 +4,9 @@
 #include "GameFramework/Character.h"
 #include "PoyingCharacterBase.generated.h"
 
+class UMaterialInstanceDynamic;
+class UMaterialInterface;
+class UStaticMesh;
 class UStaticMeshComponent;
 
 UCLASS(Abstract)
@@ -22,6 +25,9 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
     void TriggerHitFlash(float DurationSeconds = 0.15f);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Visuals")
+    void SetSilhouetteColor(FLinearColor NewColor);
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
     void Heal(int32 Amount);
@@ -57,10 +63,27 @@ protected:
     FName SecondaryWeaponSocketName = TEXT("hand_l_weapon");
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Components")
+    TObjectPtr<UStaticMeshComponent> BodyVisualMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Components")
     TObjectPtr<UStaticMeshComponent> PrimaryWeaponMesh;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Components")
     TObjectPtr<UStaticMeshComponent> SecondaryWeaponMesh;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInterface> SilhouetteBaseMaterial;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> BodyVisualMID;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> WeaponVisualMID;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UStaticMesh> DefaultCubeMesh;
+
+    FLinearColor BaseSilhouetteColor = FLinearColor(0.78f, 0.14f, 0.10f, 1.f);
 
 private:
     float HitstopRemainingRealSeconds = 0.f;

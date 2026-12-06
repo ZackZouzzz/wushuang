@@ -1,9 +1,21 @@
 #include "Characters/PoyingEnemyCharacter.h"
+#include "AI/PoyingCrowdSubsystem.h"
 #include "Animation/AnimInstance.h"
+#include "Characters/PoyingHeroCharacter.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "DrawDebugHelpers.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "World/PoyingDestructibleProp.h"
+#include "World/PoyingPoolSubsystem.h"
+#include "World/PoyingProjectile.h"
 
 APoyingEnemyCharacter::APoyingEnemyCharacter()
 {
@@ -22,6 +34,7 @@ void APoyingEnemyCharacter::BeginPlay()
 {
     ApplyEnemyDataAsset();
     Super::BeginPlay();
+    ApplyRoleVisuals();
 }
 
 void APoyingEnemyCharacter::ApplyEnemyDataAsset()
@@ -53,6 +66,81 @@ void APoyingEnemyCharacter::ApplyEnemyDataAsset()
     {
         SecondaryWeaponMesh->SetStaticMesh(EnemyData->ShieldMesh);
     }
+
+    ApplyRoleVisuals();
+}
+
+void APoyingEnemyCharacter::ApplyRoleVisuals()
+{
+    const EPoyingEnemyKind Kind = GetEnemyKind();
+    FLinearColor RoleColor(0.22f, 0.34f, 0.52f, 1.f);
+    FVector BodyScale(0.58f, 0.58f, 1.65f);
+
+    switch (Kind)
+    {
+    case EPoyingEnemyKind::Infantry:
+        RoleColor = FLinearColor(0.22f, 0.34f, 0.52f, 1.f);
+        break;
+    case EPoyingEnemyKind::Shield:
+        RoleColor = FLinearColor(0.58f, 0.42f, 0.18f, 1.f);
+        break;
+    case EPoyingEnemyKind::Archer:
+        RoleColor = FLinearColor(0.18f, 0.48f, 0.24f, 1.f);
+        break;
+    case EPoyingEnemyKind::Captain:
+        RoleColor = FLinearColor(0.52f, 0.16f, 0.58f, 1.f);
+        break;
+    case EPoyingEnemyKind::General:
+        RoleColor = FLinearColor(0.85f, 0.55f, 0.08f, 1.f);
+        BodyScale = FVector(0.75f, 0.75f, 2.0f);
+        break;
+    default:
+        break;
+    }
+
+    if (BodyVisualMesh)
+    {
+        BodyVisualMesh->SetRelativeScale3D(BodyScale);
+    }
+
+    SetSilhouetteColor(RoleColor);
+
+    const bool bHasSkeletalMesh = (GetMesh() != nullptr && GetMesh()->GetSkeletalMeshAsset() != nullptr);
+    if (SecondaryWeaponMesh && !bHasSkeletalMesh)
+    {
+        if (Kind == EPoyingEnemyKind::Shield || bHasFrontalShield)
+        {
+            if (!SecondaryWeaponMesh->GetStaticMesh() && DefaultCubeMesh)
+            {
+                SecondaryWeaponMesh->SetStaticMesh(DefaultCubeMesh);
+            }
+            SecondaryWeaponMesh->AttachToComponent(RootComponent, FAttachmentTransformRules::KeepRelativeTransform);
+            SecondaryWeaponMesh->SetRelativeLocation(FVector(52.f, -20.f, 5.f));
+            SecondaryWeaponMesh->SetRelativeRotation(FRotator::ZeroRotator);
+            SecondaryWeaponMesh->SetRelativeScale3D(FVector(0.12f, 0.85f, 1.25f));
+            SecondaryWeaponMesh->SetVisibility(true);
+
+            UMaterialInterface* BaseMat = SilhouetteBaseMaterial.Get();
+            if (BaseMat)
+            {
+                if (!ShieldVisualMID)
+                {
+                    ShieldVisualMID = UMaterialInstanceDynamic::Create(BaseMat, this);
+                }
+                if (ShieldVisualMID)
+                {
+                    const FLinearColor ShieldColor(0.45f, 0.32f, 0.14f, 1.f);
+                    ShieldVisualMID->SetVectorParameterValue(TEXT("Color"), ShieldColor);
+                    ShieldVisualMID->SetVectorParameterValue(TEXT("BaseColor"), ShieldColor);
+                    SecondaryWeaponMesh->SetMaterial(0, ShieldVisualMID);
+                }
+            }
+        }
+        else
+        {
+            SecondaryWeaponMesh->SetVisibility(false);
+        }
+    }
 }
 
 void APoyingEnemyCharacter::Tick(float DeltaSeconds)
@@ -70,6 +158,268 @@ void APoyingEnemyCharacter::Tick(float DeltaSeconds)
     if (StunRemaining > 0.f)
     {
         StunRemaining = FMath::Max(0.f, StunRemaining - DeltaSeconds);
+    }
+
+    if (FallbackTelegraphRemaining > 0.f)
+    {
+        FallbackTelegraphRemaining -= DeltaSeconds;
+        if (FallbackTelegraphRemaining <= 0.f)
+        {
+            FallbackTelegraphRemaining = 0.f;
+            if (bAttackTelegraphActive && IsAlive() && !IsStunned())
+            {
+                ExecuteTelegraphedAttack();
+            }
+        }
+    }
+
+    if (!IsAlive() || IsStunned())
+    {
+        bBossChargingWindup = false;
+        BossChargeWindupRemaining = 0.f;
+        BossChargeActiveRemaining = 0.f;
+    }
+    else if (bBossChargingWindup)
+    {
+        BossChargeWindupRemaining -= DeltaSeconds;
+        if (UWorld* World = GetWorld())
+        {
+            const FVector LineStart = GetActorLocation() + FVector(0.f, 0.f, 40.f);
+            const FVector LineEnd = LineStart + BossChargeDir * 800.f;
+            DrawDebugLine(World, LineStart, LineEnd, FColor(255, 20, 20), false, -1.f, 0, 6.0f);
+        }
+        if (BossChargeWindupRemaining <= 0.f)
+        {
+            bBossChargingWindup = false;
+            BossChargeWindupRemaining = 0.f;
+            BossChargeActiveRemaining = 0.35f;
+            bBossChargeHitHero = false;
+        }
+    }
+    else if (BossChargeActiveRemaining > 0.f)
+    {
+        BossChargeActiveRemaining -= DeltaSeconds;
+        AddActorWorldOffset(BossChargeDir * 1400.f * DeltaSeconds, true);
+
+        if (UWorld* World = GetWorld())
+        {
+            const FVector MyLoc = GetActorLocation();
+            if (!bBossChargeHitHero)
+            {
+                if (APoyingHeroCharacter* Hero = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
+                {
+                    if (Hero->IsAlive() && FVector::Dist2D(MyLoc, Hero->GetActorLocation()) <= 125.f)
+                    {
+                        Hero->ReceiveEnemyHit(2, MyLoc);
+                        bBossChargeHitHero = true;
+                    }
+                }
+            }
+
+            for (TActorIterator<APoyingDestructibleProp> It(World); It; ++It)
+            {
+                APoyingDestructibleProp* Prop = *It;
+                if (Prop && Prop->IsIntact() && FVector::Dist2D(MyLoc, Prop->GetActorLocation()) <= 110.f)
+                {
+                    Prop->TriggerDestroy(this);
+                }
+            }
+        }
+
+        if (BossChargeActiveRemaining <= 0.f)
+        {
+            BossChargeActiveRemaining = 0.f;
+            SetVulnerableWindow(1.25f);
+        }
+    }
+
+    if (IsAlive())
+    {
+        if (UWorld* World = GetWorld())
+        {
+            const FVector Loc = GetActorLocation();
+            const FVector GroundCenter(Loc.X, Loc.Y, Loc.Z - 75.f);
+
+            if (bAttackTelegraphActive)
+            {
+                const EPoyingEnemyKind Kind = GetEnemyKind();
+                if (Kind == EPoyingEnemyKind::Archer)
+                {
+                    if (const APoyingHeroCharacter* Hero = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
+                    {
+                        if (Hero->IsAlive())
+                        {
+                            const FVector Start = Loc + FVector(0.f, 0.f, 60.f);
+                            const FVector End = Hero->GetActorLocation() + FVector(0.f, 0.f, 60.f);
+                            DrawDebugLine(World, Start, End, FColor(235, 28, 36), false, -1.f, 0, 3.0f);
+                        }
+                    }
+                }
+                else
+                {
+                    const float HitRangeCm = (Kind == EPoyingEnemyKind::General) ? 350.f : (Kind == EPoyingEnemyKind::Captain ? 205.f : 170.f);
+                    DrawDebugCircle(
+                        World,
+                        GroundCenter,
+                        HitRangeCm,
+                        24,
+                        FColor(245, 32, 32),
+                        false,
+                        -1.f,
+                        0,
+                        3.5f,
+                        FVector(1.f, 0.f, 0.f),
+                        FVector(0.f, 1.f, 0.f),
+                        false);
+                }
+            }
+            else if (VulnerableRemaining > 0.f)
+            {
+                DrawDebugCircle(
+                    World,
+                    GroundCenter,
+                    120.f,
+                    24,
+                    FColor(255, 215, 0),
+                    false,
+                    -1.f,
+                    0,
+                    4.0f,
+                    FVector(1.f, 0.f, 0.f),
+                    FVector(0.f, 1.f, 0.f),
+                    false);
+            }
+            else if (GuardBrokenRemaining > 0.f)
+            {
+                DrawDebugCircle(
+                    World,
+                    GroundCenter,
+                    90.f,
+                    24,
+                    FColor(255, 140, 0),
+                    false,
+                    -1.f,
+                    0,
+                    3.0f,
+                    FVector(1.f, 0.f, 0.f),
+                    FVector(0.f, 1.f, 0.f),
+                    false);
+            }
+        }
+    }
+}
+
+void APoyingEnemyCharacter::SetAttackTelegraphActive(bool bActive)
+{
+    bAttackTelegraphActive = bActive;
+    if (!bActive)
+    {
+        FallbackTelegraphRemaining = 0.f;
+    }
+}
+
+void APoyingEnemyCharacter::StartTelegraphedAttack(float FallbackWindupSeconds)
+{
+    if (!IsAlive() || IsStunned() || bAttackTelegraphActive)
+    {
+        return;
+    }
+
+    bAttackTelegraphActive = true;
+    if (EnemyData && EnemyData->PrimaryAttackMontage && GetMesh() && GetMesh()->GetAnimInstance())
+    {
+        PlayMontageSafe(EnemyData->PrimaryAttackMontage);
+        FallbackTelegraphRemaining = 0.f;
+    }
+    else
+    {
+        // Allows immediate playtesting in L_DrillArena before Animation Montages are imported.
+        FallbackTelegraphRemaining = FMath::Max(0.25f, FallbackWindupSeconds);
+    }
+}
+
+void APoyingEnemyCharacter::StartBossChargeRush(const FVector& TargetLocation)
+{
+    if (!IsAlive() || IsStunned() || IsBossCharging())
+    {
+        return;
+    }
+
+    bAttackTelegraphActive = false;
+    FallbackTelegraphRemaining = 0.f;
+
+    FVector Dir = (TargetLocation - GetActorLocation()).GetSafeNormal2D();
+    if (Dir.IsNearlyZero())
+    {
+        Dir = GetActorForwardVector().GetSafeNormal2D();
+    }
+    BossChargeDir = Dir;
+    SetActorRotation(FRotator(0.f, BossChargeDir.Rotation().Yaw, 0.f));
+
+    bBossChargingWindup = true;
+    BossChargeWindupRemaining = 0.85f;
+    BossChargeActiveRemaining = 0.f;
+    bBossChargeHitHero = false;
+}
+
+void APoyingEnemyCharacter::ExecuteTelegraphedAttack()
+{
+    bAttackTelegraphActive = false;
+    FallbackTelegraphRemaining = 0.f;
+
+    UWorld* World = GetWorld();
+    if (!World || !IsAlive())
+    {
+        return;
+    }
+
+    if (UPoyingCrowdSubsystem* Crowd = World->GetSubsystem<UPoyingCrowdSubsystem>())
+    {
+        Crowd->ReleaseAttackToken(this);
+    }
+
+    APoyingHeroCharacter* Hero = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0));
+    if (!Hero || !Hero->IsAlive())
+    {
+        return;
+    }
+
+    const FVector MyLoc = GetActorLocation();
+    const FVector HeroLoc = Hero->GetActorLocation();
+
+    // Respect wall/closed-gate line of sight
+    FHitResult WallHit;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(PoyingEnemyStrikeLOS), false, this);
+    Params.AddIgnoredActor(Hero);
+    const bool bWallBlocked = World->LineTraceSingleByChannel(WallHit, MyLoc + FVector(0.f, 0.f, 50.f), HeroLoc + FVector(0.f, 0.f, 50.f), ECC_Visibility, Params);
+    if (bWallBlocked)
+    {
+        return;
+    }
+
+    const EPoyingEnemyKind Kind = GetEnemyKind();
+    if (Kind == EPoyingEnemyKind::Archer)
+    {
+        if (UPoyingPoolSubsystem* Pool = World->GetSubsystem<UPoyingPoolSubsystem>())
+        {
+            const FVector AimDir = (HeroLoc - MyLoc).GetSafeNormal2D();
+            Pool->SpawnPooledArrow(ArcherProjectileClass, MyLoc + AimDir * 55.f + FVector(0.f, 0.f, 60.f), AimDir, 1150.f, 1.55f);
+        }
+        return;
+    }
+
+    const float DistCm = FVector::Dist2D(MyLoc, HeroLoc);
+    const float HitRangeCm = (Kind == EPoyingEnemyKind::General) ? 350.f : (Kind == EPoyingEnemyKind::Captain ? 205.f : 170.f);
+    const int32 StrikeDmg = (Kind == EPoyingEnemyKind::General) ? 2 : 1;
+
+    if (DistCm <= HitRangeCm)
+    {
+        Hero->ReceiveEnemyHit(StrikeDmg, MyLoc);
+    }
+
+    if (Kind == EPoyingEnemyKind::General)
+    {
+        SetVulnerableWindow(1.05f);
     }
 }
 
@@ -95,6 +445,10 @@ FPoyingHitResult APoyingEnemyCharacter::ReceiveBladeHit(const FPoyingHitRequest&
     if (bHasFrontalShield && GuardBrokenRemaining <= 0.f && bFrontalHit && !Request.bBreaksFrontalShield && !Request.bSurgePowered)
     {
         Result.bBlockedByShield = true;
+        if (UWorld* World = GetWorld())
+        {
+            DrawDebugString(World, GetActorLocation() + FVector(0.f, 0.f, 120.f), TEXT("弹刀!"), nullptr, FColor::Cyan, 0.7f, true, 1.4f);
+        }
         return Result;
     }
 
@@ -111,12 +465,19 @@ FPoyingHitResult APoyingEnemyCharacter::ReceiveBladeHit(const FPoyingHitRequest&
         VulnerableRemaining = 0.f;
     }
 
-    const bool bPoiseActive = bHasAttackPoise && bAttackTelegraphActive && !Request.bIgnoreBossPoise && !Request.bSurgePowered;
+    const bool bPoiseActive = bHasAttackPoise && (bAttackTelegraphActive || IsBossCharging()) && !Request.bIgnoreBossPoise && !Request.bSurgePowered;
     Result.bBossPoiseAbsorbed = bPoiseActive;
     Result.FinalDamage = FMath::Max(1, Damage);
 
     CurrentHP = FMath::Max(0, CurrentHP - Result.FinalDamage);
     Result.bKilled = (CurrentHP <= 0);
+
+    if (UWorld* World = GetWorld())
+    {
+        const FString PopupText = FString::Printf(TEXT("-%d%s"), Result.FinalDamage, Result.bGuardBroken ? TEXT(" 破盾!") : TEXT(""));
+        const FColor PopupColor = (Request.bHeavyImpact || Request.bSurgePowered || Result.bGuardBroken) ? FColor(255, 215, 0) : FColor::White;
+        DrawDebugString(World, GetActorLocation() + FVector(0.f, 0.f, 120.f), PopupText, nullptr, PopupColor, 0.75f, true, 1.5f);
+    }
 
     if (!bPoiseActive)
     {
@@ -169,6 +530,9 @@ void APoyingEnemyCharacter::ApplyParryStagger(const FVector& PushDirection, floa
 
     StunRemaining = FMath::Max(StunRemaining, StunDuration);
     bAttackTelegraphActive = false;
+    bBossChargingWindup = false;
+    BossChargeWindupRemaining = 0.f;
+    BossChargeActiveRemaining = 0.f;
     if (bHasAttackPoise)
     {
         VulnerableRemaining = FMath::Max(VulnerableRemaining, 1.25f);

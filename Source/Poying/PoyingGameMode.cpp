@@ -8,6 +8,7 @@
 APoyingGameMode::APoyingGameMode()
 {
     DefaultPawnClass = APoyingHeroCharacter::StaticClass();
+    HUDWidgetClass = UPoyingHUDWidget::StaticClass();
 }
 
 void APoyingGameMode::BeginPlay()

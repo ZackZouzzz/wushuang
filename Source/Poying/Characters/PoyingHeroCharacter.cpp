@@ -1,4 +1,5 @@
 #include "Characters/PoyingHeroCharacter.h"
+#include "Blueprint/UserWidget.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Combat/PoyingBladeTraceComponent.h"
@@ -7,14 +8,20 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Data/PoyingWeaponDataAsset.h"
+#include "Engine/GameInstance.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
+#include "Platform/PoyingPlatformSubsystem.h"
 #include "EngineUtils.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "UI/PoyingMenuWidgets.h"
+#include "World/PoyingDrillArenaDirector.h"
+#include "World/PoyingStageDirector.h"
 
 APoyingHeroCharacter::APoyingHeroCharacter()
 {
@@ -77,6 +84,10 @@ void APoyingHeroCharacter::BeginPlay()
 void APoyingHeroCharacter::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    if (HurtInvulnRemaining > 0.f)
+    {
+        HurtInvulnRemaining = FMath::Max(0.f, HurtInvulnRemaining - DeltaSeconds);
+    }
     UpdateHardLockCamera(DeltaSeconds);
 }
 
@@ -125,6 +136,18 @@ void APoyingHeroCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInpu
         if (ToggleDebugBladeAction)
         {
             EnhancedInput->BindAction(ToggleDebugBladeAction, ETriggerEvent::Started, this, &APoyingHeroCharacter::HandleToggleDebugBlade);
+        }
+        if (ResetDrillAction)
+        {
+            EnhancedInput->BindAction(ResetDrillAction, ETriggerEvent::Started, this, &APoyingHeroCharacter::HandleResetDrill);
+        }
+        if (ToggleDrillPresetAction)
+        {
+            EnhancedInput->BindAction(ToggleDrillPresetAction, ETriggerEvent::Started, this, &APoyingHeroCharacter::HandleToggleDrillPreset);
+        }
+        if (PauseAction)
+        {
+            EnhancedInput->BindAction(PauseAction, ETriggerEvent::Started, this, &APoyingHeroCharacter::HandleTogglePause);
         }
     }
 }
@@ -184,6 +207,71 @@ void APoyingHeroCharacter::HandleMusou()
 void APoyingHeroCharacter::HandleToggleDebugBlade()
 {
     if (BladeTraceComponent) BladeTraceComponent->ToggleDebugArc();
+}
+
+void APoyingHeroCharacter::HandleResetDrill()
+{
+    if (APoyingDrillArenaDirector* Director = Cast<APoyingDrillArenaDirector>(UGameplayStatics::GetActorOfClass(this, APoyingDrillArenaDirector::StaticClass())))
+    {
+        Director->ResetArena();
+    }
+    else if (APoyingStageDirector* StageDirector = Cast<APoyingStageDirector>(UGameplayStatics::GetActorOfClass(this, APoyingStageDirector::StaticClass())))
+    {
+        StageDirector->RetryCurrentStage();
+    }
+}
+
+void APoyingHeroCharacter::HandleToggleDrillPreset()
+{
+    if (APoyingDrillArenaDirector* Director = Cast<APoyingDrillArenaDirector>(UGameplayStatics::GetActorOfClass(this, APoyingDrillArenaDirector::StaticClass())))
+    {
+        Director->ToggleDrillPreset();
+    }
+}
+
+void APoyingHeroCharacter::HandleTogglePause()
+{
+    APlayerController* PC = Cast<APlayerController>(GetController());
+    if (!PC)
+    {
+        return;
+    }
+
+    const bool bPaused = UGameplayStatics::IsGamePaused(this);
+    const bool bNewPaused = !bPaused;
+    UGameplayStatics::SetGamePaused(this, bNewPaused);
+
+    if (bNewPaused)
+    {
+        if (ActivePauseWidget.IsValid() && !ActivePauseWidget->IsInViewport())
+        {
+            ActivePauseWidget.Reset();
+        }
+        if (!ActivePauseWidget.IsValid())
+        {
+            if (UPoyingPauseSettingsWidget* PauseWidget = CreateWidget<UPoyingPauseSettingsWidget>(PC, UPoyingPauseSettingsWidget::StaticClass()))
+            {
+                PauseWidget->AddToViewport(100);
+                ActivePauseWidget = PauseWidget;
+            }
+        }
+        PC->bShowMouseCursor = true;
+        FInputModeGameAndUI InputMode;
+        InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+        InputMode.SetHideCursorDuringCapture(false);
+        PC->SetInputMode(InputMode);
+    }
+    else
+    {
+        if (ActivePauseWidget.IsValid())
+        {
+            ActivePauseWidget->RemoveFromParent();
+            ActivePauseWidget.Reset();
+        }
+        PC->bShowMouseCursor = false;
+        const FInputModeGameOnly InputMode;
+        PC->SetInputMode(InputMode);
+    }
 }
 
 void APoyingHeroCharacter::ToggleWeaponStyle()
@@ -357,6 +445,71 @@ AActor* APoyingHeroCharacter::FindSoftLockTarget(float SearchRadiusCm, float Hal
     }
 
     return BestTarget;
+}
+
+bool APoyingHeroCharacter::ReceiveEnemyHit(int32 Damage, const FVector& AttackerLocation)
+{
+    if (!IsAlive() || HurtInvulnRemaining > 0.f || Damage <= 0)
+    {
+        return false;
+    }
+
+    if (CombatComponent)
+    {
+        const EPoyingMoveType Move = CombatComponent->GetCurrentMove();
+        const float MoveElapsed = CombatComponent->GetMoveElapsedSeconds();
+
+        if (Move == EPoyingMoveType::Musou)
+        {
+            return false;
+        }
+        if (Move == EPoyingMoveType::Dodge)
+        {
+            if (MoveElapsed < 0.20f)
+            {
+                CombatComponent->TriggerJustDodge();
+            }
+            return false;
+        }
+        if (Move == EPoyingMoveType::Guard)
+        {
+            if (MoveElapsed <= 0.22f)
+            {
+                CombatComponent->TriggerPerfectParry(AttackerLocation);
+                if (UGameInstance* GI = GetGameInstance())
+                {
+                    if (UPoyingPlatformSubsystem* Platform = GI->GetSubsystem<UPoyingPlatformSubsystem>())
+                    {
+                        Platform->PlayControllerRumble(0.55f, 0.14f);
+                    }
+                }
+                return false;
+            }
+            // Normal block absorbs light hits and reduces heavy hits to 1
+            if (Damage <= 1)
+            {
+                HurtInvulnRemaining = 0.25f;
+                return false;
+            }
+            Damage = 1;
+        }
+
+        CombatComponent->ResetComboOnDamage();
+    }
+
+    SetCurrentHP(CurrentHP - Damage);
+    TriggerHitFlash(0.18f);
+    HurtInvulnRemaining = (Damage > 1) ? 0.75f : 0.65f;
+
+    if (UGameInstance* GI = GetGameInstance())
+    {
+        if (UPoyingPlatformSubsystem* Platform = GI->GetSubsystem<UPoyingPlatformSubsystem>())
+        {
+            Platform->PlayControllerRumble(Damage > 1 ? 0.85f : 0.45f, Damage > 1 ? 0.22f : 0.12f);
+        }
+    }
+
+    return true;
 }
 
 bool APoyingHeroCharacter::HasClearLineOfSight(const AActor* Target) const

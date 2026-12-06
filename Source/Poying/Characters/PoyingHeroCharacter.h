@@ -13,6 +13,7 @@ class UPoyingCombatComponent;
 class UPoyingBladeTraceComponent;
 class UPoyingBoonComponent;
 class UPoyingWeaponDataAsset;
+class UPoyingPauseSettingsWidget;
 
 UENUM(BlueprintType)
 enum class EPoyingWeaponStyle : uint8
@@ -50,6 +51,12 @@ public:
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
     EPoyingWeaponStyle GetWeaponStyle() const { return WeaponStyle; }
 
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    bool ReceiveEnemyHit(int32 Damage, const FVector& AttackerLocation);
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsHurtInvulnerable() const { return HurtInvulnRemaining > 0.f; }
+
 protected:
     virtual void BeginPlay() override;
 
@@ -61,6 +68,9 @@ protected:
     void HandleGuard();
     void HandleMusou();
     void HandleToggleDebugBlade();
+    void HandleResetDrill();
+    void HandleToggleDrillPreset();
+    void HandleTogglePause();
     void UpdateHardLockCamera(float DeltaSeconds);
     bool HasClearLineOfSight(const AActor* Target) const;
     void ApplyActiveWeaponSetup();
@@ -119,6 +129,15 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Input")
     TObjectPtr<UInputAction> ToggleDebugBladeAction;
 
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Input")
+    TObjectPtr<UInputAction> ResetDrillAction;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Input")
+    TObjectPtr<UInputAction> ToggleDrillPresetAction;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Input")
+    TObjectPtr<UInputAction> PauseAction;
+
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Movement")
     float GuandaoMoveSpeedCm = 400.f;
 
@@ -142,4 +161,6 @@ protected:
 
 private:
     TWeakObjectPtr<AActor> HardLockTarget;
+    TWeakObjectPtr<UPoyingPauseSettingsWidget> ActivePauseWidget;
+    float HurtInvulnRemaining = 0.f;
 };

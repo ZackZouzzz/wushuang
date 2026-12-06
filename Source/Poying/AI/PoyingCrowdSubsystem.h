@@ -43,6 +43,10 @@ public:
     UFUNCTION(BlueprintPure, Category = "Poying|Crowd")
     FVector ComputeOrbitMoveTarget(const APoyingEnemyCharacter* Enemy, const FVector& HeroLocation, float OrbitRadiusCm = 240.f) const;
 
+    // Throttles distant enemy skeletal tick & dynamic shadows (>10m / >12m) to hold 60 FPS in 30-enemy crowds.
+    UFUNCTION(BlueprintCallable, Category = "Poying|Performance")
+    void UpdateCrowdPerformanceBudgets(const FVector& HeroLocation);
+
 private:
     void PruneInvalidEntries();
 

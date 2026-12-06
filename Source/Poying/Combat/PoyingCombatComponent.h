@@ -86,6 +86,12 @@ public:
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
     bool IsSteeringWindowOpen() const { return bSteeringWindowOpen; }
 
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    float GetMoveElapsedSeconds() const { return MoveElapsedSeconds; }
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void ResetComboOnDamage() { ComboCount = 0; ComboTimerRemaining = 0.f; }
+
     UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
     FOnPoyingCalloutTriggered OnCalloutTriggered;
 
@@ -100,6 +106,8 @@ protected:
     void ExecuteMove(EPoyingCombatInput InputKey);
     bool HasAirborneEnemyNearby() const;
     void StartBossKillCam(float RealDurationSeconds = 0.45f, float GlobalDilation = 0.2f);
+    void TickFallbackMove(float DeltaTime);
+    void PerformFallbackSweepArc(const camp::Swing& SwingData, float LoRad, float HiRad, const FColor& TrailColor, float PrevAngleRad, float CurrAngleRad);
 
     static camp::Move ToCoreMove(EPoyingMoveType InMove);
     static EPoyingMoveType FromCoreMove(camp::Move InMove);
@@ -134,16 +142,22 @@ private:
     EPoyingCombatInput QueuedInput = EPoyingCombatInput::None;
     float InputBufferRemaining = 0.f;
     float MoveElapsedSeconds = 0.f;
+    float PrevMoveElapsed = 0.f;
     float ComboTimerRemaining = 0.f;
     float JustDodgeSurgeTimer = 0.f;
     float KillCamRemainingRealSeconds = 0.f;
 
     int32 CurrentSwingHits = 0;
+    int32 FallbackMusouPhase = -1;
     float CurrentSwingHitstopUsedSec = 0.f;
     bool bFrozenOnceThisSwing = false;
     bool bComboWindowOpen = false;
     bool bSteeringWindowOpen = false;
     bool bSurgeActive = false;
+    bool bUsingFallbackMoveTimer = false;
+
+    FVector FallbackDodgeDir = FVector::ForwardVector;
+    TSet<TWeakObjectPtr<AActor>> FallbackStruckActors;
 
     camp::FeedbackTiming CoreTiming{};
 };

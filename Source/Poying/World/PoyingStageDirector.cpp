@@ -1,10 +1,16 @@
 #include "World/PoyingStageDirector.h"
+#include "AI/PoyingCrowdSubsystem.h"
 #include "Characters/PoyingEnemyCharacter.h"
 #include "Characters/PoyingHeroCharacter.h"
 #include "Combat/PoyingCombatComponent.h"
 #include "Core/PoyingRankEvaluator.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
+#include "Platform/PoyingPlatformSubsystem.h"
 #include "World/PoyingCampGate.h"
+#include "World/PoyingDestructibleProp.h"
+#include "World/PoyingPoolSubsystem.h"
 
 APoyingStageDirector::APoyingStageDirector()
 {
@@ -15,6 +21,7 @@ void APoyingStageDirector::BeginPlay()
 {
     Super::BeginPlay();
     SaveCheckpoint(1, Stage1SpawnPoint);
+    SpawnStageUnits(1);
 }
 
 void APoyingStageDirector::Tick(float DeltaSeconds)
@@ -28,11 +35,21 @@ void APoyingStageDirector::Tick(float DeltaSeconds)
 
     CampaignElapsedTime += DeltaSeconds;
 
-    if (APoyingHeroCharacter* Hero = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
+    APoyingHeroCharacter* Hero = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0));
+    if (Hero)
     {
         if (const UPoyingCombatComponent* Combat = Hero->FindComponentByClass<UPoyingCombatComponent>())
         {
             BestCombo = FMath::Max(BestCombo, Combat->GetComboCount());
+        }
+        if (UPoyingCrowdSubsystem* Crowd = GetWorld() ? GetWorld()->GetSubsystem<UPoyingCrowdSubsystem>() : nullptr)
+        {
+            Crowd->UpdateCrowdPerformanceBudgets(Hero->GetActorLocation());
+        }
+        if (CurrentStage == 2 && bBannerCaptured && Hero->GetActorLocation().Y > 2555.f)
+        {
+            EnterStage3Arena();
+            return;
         }
     }
 
@@ -43,9 +60,155 @@ void APoyingStageDirector::Tick(float DeltaSeconds)
         {
             ReinforceTimer = 9.0f;
             --ReinforceWavesLeft;
+
+            int32 Living = CountLivingEnemiesInStage(2);
+            for (int32 i = 0; i < 3 && Living < 24; ++i, ++Living)
+            {
+                const float Side = (i % 2 == 0) ? -1.f : 1.f;
+                const float YawDeg = (Side < 0.f) ? 0.f : 180.f;
+                const FVector SpawnLoc(Side * 840.f, 1650.f + static_cast<float>(i) * 110.f, 92.f);
+                SpawnStageEnemy(InfantryClass, SpawnLoc, FRotator(0.f, YawDeg, 0.f), 2);
+            }
+
             OnReinforcementWave.Broadcast(ReinforceWavesLeft);
         }
     }
+}
+
+void APoyingStageDirector::ClearStageActors()
+{
+    for (const TWeakObjectPtr<AActor>& WeakActor : SpawnedStageActors)
+    {
+        if (AActor* Actor = WeakActor.Get())
+        {
+            Actor->Destroy();
+        }
+    }
+    SpawnedStageActors.Reset();
+    TrackedEnemyStages.Reset();
+}
+
+void APoyingStageDirector::SpawnStageUnits(int32 StageIndex)
+{
+    ClearStageActors();
+
+    const FRotator FacingHero(0.f, -90.f, 0.f);
+    constexpr float EnemyZ = 92.f;
+    constexpr float PropZ = 55.f;
+
+    if (StageIndex == 1)
+    {
+        // 5 front infantry in arc around (0, -100) matching Training.h
+        for (int32 i = 0; i < 5; ++i)
+        {
+            const float AngleRad = static_cast<float>(i - 2) * 0.43f;
+            const FVector ArcPos(FMath::Sin(AngleRad) * 245.f, -100.f + FMath::Cos(AngleRad) * 245.f, EnemyZ);
+            SpawnStageEnemy(InfantryClass, ArcPos, FacingHero, 1);
+        }
+
+        // 1 shield, 4 flank infantry, 2 archers
+        SpawnStageEnemy(ShieldClass, FVector(0.f, 560.f, EnemyZ), FacingHero, 1);
+        SpawnStageEnemy(InfantryClass, FVector(-310.f, 500.f, EnemyZ), FacingHero, 1);
+        SpawnStageEnemy(InfantryClass, FVector(310.f, 500.f, EnemyZ), FacingHero, 1);
+        SpawnStageEnemy(InfantryClass, FVector(-170.f, 670.f, EnemyZ), FacingHero, 1);
+        SpawnStageEnemy(InfantryClass, FVector(170.f, 670.f, EnemyZ), FacingHero, 1);
+        SpawnStageEnemy(ArcherClass, FVector(-540.f, 640.f, EnemyZ), FacingHero, 1);
+        SpawnStageEnemy(ArcherClass, FVector(540.f, 640.f, EnemyZ), FacingHero, 1);
+
+        // 1 oil jar, 2 supply crates (Bun west, Wine east)
+        SpawnStageProp(OilJarClass, FVector(135.f, 550.f, PropZ));
+        SpawnStageProp(SupplyCrateBunClass, FVector(-650.f, 260.f, PropZ));
+        SpawnStageProp(SupplyCrateWineClass, FVector(650.f, 260.f, PropZ));
+    }
+    else if (StageIndex == 2)
+    {
+        // 3 shields
+        SpawnStageEnemy(ShieldClass, FVector(-155.f, 1430.f, EnemyZ), FacingHero, 2);
+        SpawnStageEnemy(ShieldClass, FVector(0.f, 1400.f, EnemyZ), FacingHero, 2);
+        SpawnStageEnemy(ShieldClass, FVector(155.f, 1430.f, EnemyZ), FacingHero, 2);
+
+        // 6 infantry
+        SpawnStageEnemy(InfantryClass, FVector(-420.f, 1500.f, EnemyZ), FacingHero, 2);
+        SpawnStageEnemy(InfantryClass, FVector(-290.f, 1640.f, EnemyZ), FacingHero, 2);
+        SpawnStageEnemy(InfantryClass, FVector(290.f, 1640.f, EnemyZ), FacingHero, 2);
+        SpawnStageEnemy(InfantryClass, FVector(420.f, 1500.f, EnemyZ), FacingHero, 2);
+        SpawnStageEnemy(InfantryClass, FVector(-180.f, 1780.f, EnemyZ), FacingHero, 2);
+        SpawnStageEnemy(InfantryClass, FVector(180.f, 1780.f, EnemyZ), FacingHero, 2);
+
+        // 2 archers, 1 Captain
+        SpawnStageEnemy(ArcherClass, FVector(-520.f, 2050.f, EnemyZ), FacingHero, 2);
+        SpawnStageEnemy(ArcherClass, FVector(520.f, 2050.f, EnemyZ), FacingHero, 2);
+        SpawnStageEnemy(CaptainClass, FVector(0.f, 1720.f, EnemyZ), FacingHero, 2);
+
+        // 2 oil jars, 2 supply crates
+        SpawnStageProp(OilJarClass, FVector(-275.f, 1450.f, PropZ));
+        SpawnStageProp(OilJarClass, FVector(275.f, 1450.f, PropZ));
+        SpawnStageProp(SupplyCrateBunClass, FVector(-780.f, 1820.f, PropZ));
+        SpawnStageProp(SupplyCrateWineClass, FVector(780.f, 1820.f, PropZ));
+    }
+    else if (StageIndex == 3)
+    {
+        // Camp General, 2 shields, 4 infantry, 2 archers
+        SpawnStageEnemy(GeneralClass, FVector(0.f, 3520.f, EnemyZ), FacingHero, 3);
+        SpawnStageEnemy(ShieldClass, FVector(-230.f, 3200.f, EnemyZ), FacingHero, 3);
+        SpawnStageEnemy(ShieldClass, FVector(230.f, 3200.f, EnemyZ), FacingHero, 3);
+        SpawnStageEnemy(InfantryClass, FVector(-420.f, 3130.f, EnemyZ), FacingHero, 3);
+        SpawnStageEnemy(InfantryClass, FVector(-130.f, 3080.f, EnemyZ), FacingHero, 3);
+        SpawnStageEnemy(InfantryClass, FVector(130.f, 3080.f, EnemyZ), FacingHero, 3);
+        SpawnStageEnemy(InfantryClass, FVector(420.f, 3130.f, EnemyZ), FacingHero, 3);
+        SpawnStageEnemy(ArcherClass, FVector(-640.f, 3680.f, EnemyZ), FacingHero, 3);
+        SpawnStageEnemy(ArcherClass, FVector(640.f, 3680.f, EnemyZ), FacingHero, 3);
+
+        // 2 oil jars, 2 supply crates
+        SpawnStageProp(OilJarClass, FVector(-480.f, 3360.f, PropZ));
+        SpawnStageProp(OilJarClass, FVector(480.f, 3360.f, PropZ));
+        SpawnStageProp(SupplyCrateBunClass, FVector(-820.f, 2940.f, PropZ));
+        SpawnStageProp(SupplyCrateWineClass, FVector(820.f, 2940.f, PropZ));
+    }
+}
+
+APoyingEnemyCharacter* APoyingStageDirector::SpawnStageEnemy(TSubclassOf<APoyingEnemyCharacter> EnemyClass, const FVector& Location, const FRotator& Rotation, int32 StageTag)
+{
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return nullptr;
+    }
+
+    UClass* SpawnCls = EnemyClass ? EnemyClass.Get() : APoyingEnemyCharacter::StaticClass();
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+
+    APoyingEnemyCharacter* Spawned = World->SpawnActor<APoyingEnemyCharacter>(SpawnCls, Location, Rotation, Params);
+    if (Spawned)
+    {
+        if (!Spawned->GetController())
+        {
+            Spawned->SpawnDefaultController();
+        }
+        SpawnedStageActors.Add(Spawned);
+        RegisterStageEnemy(Spawned, StageTag);
+    }
+    return Spawned;
+}
+
+APoyingDestructibleProp* APoyingStageDirector::SpawnStageProp(TSubclassOf<APoyingDestructibleProp> PropClass, const FVector& Location)
+{
+    UWorld* World = GetWorld();
+    if (!World || !PropClass)
+    {
+        return nullptr;
+    }
+
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+
+    APoyingDestructibleProp* Spawned = World->SpawnActor<APoyingDestructibleProp>(PropClass, Location, FRotator::ZeroRotator, Params);
+    if (Spawned)
+    {
+        SpawnedStageActors.Add(Spawned);
+    }
+    return Spawned;
 }
 
 void APoyingStageDirector::RegisterStageEnemy(APoyingEnemyCharacter* Enemy, int32 StageTag)
@@ -80,6 +243,7 @@ void APoyingStageDirector::HandleEnemyDefeated(APoyingEnemyCharacter* DefeatedEn
         CurrentStage = 2;
         ReinforceWavesLeft = 2;
         ReinforceTimer = 8.5f;
+        SpawnStageUnits(2);
         SaveCheckpoint(2, Stage2SpawnPoint);
         OnStageChanged.Broadcast(2);
     }
@@ -92,6 +256,13 @@ void APoyingStageDirector::HandleEnemyDefeated(APoyingEnemyCharacter* DefeatedEn
         {
             InnerCampGate->SetGateOpen(true);
         }
+        if (UGameInstance* GI = GetGameInstance())
+        {
+            if (UPoyingPlatformSubsystem* Platform = GI->GetSubsystem<UPoyingPlatformSubsystem>())
+            {
+                Platform->UnlockAchievement(EPoyingAchievementId::BannerTaken);
+            }
+        }
         OnBannerCaptured.Broadcast();
     }
     else if (CurrentStage == 3 && DefeatedEnemy->GetEnemyKind() == EPoyingEnemyKind::General)
@@ -99,6 +270,14 @@ void APoyingStageDirector::HandleEnemyDefeated(APoyingEnemyCharacter* DefeatedEn
         bVictory = true;
         const int32 Grade = camp::evaluateRankGrade({camp::GameMode::Campaign, CampaignElapsedTime, TotalDamageTaken, BestCombo});
         const FString Letter = FString::Printf(TEXT("%c"), camp::rankGradeLetter(Grade));
+        LastRankLetter = Letter;
+        if (UGameInstance* GI = GetGameInstance())
+        {
+            if (UPoyingPlatformSubsystem* Platform = GI->GetSubsystem<UPoyingPlatformSubsystem>())
+            {
+                Platform->RecordCampaignResult(Grade, CampaignElapsedTime, BestCombo, TotalKills);
+            }
+        }
         OnCampaignVictory.Broadcast(Grade, Letter);
     }
 }
@@ -119,6 +298,11 @@ void APoyingStageDirector::EnterStage3Arena()
     {
         Hero->Heal(3);
     }
+    if (UPoyingPoolSubsystem* Pool = GetWorld() ? GetWorld()->GetSubsystem<UPoyingPoolSubsystem>() : nullptr)
+    {
+        Pool->ClearAllActiveProjectiles();
+    }
+    SpawnStageUnits(3);
     SaveCheckpoint(3, Stage3SpawnPoint);
     OnStageChanged.Broadcast(3);
 }
@@ -130,6 +314,7 @@ void APoyingStageDirector::RetryCurrentStage()
     TotalDamageTaken = ActiveCheckpoint.DamageTaken;
     BestCombo = ActiveCheckpoint.MaxCombo;
     CampaignElapsedTime = ActiveCheckpoint.ElapsedTime;
+    LastRankLetter = TEXT("-");
     bVictory = false;
     bBannerCaptured = (CurrentStage >= 3);
     ReinforceWavesLeft = (CurrentStage == 2) ? 2 : 0;
@@ -151,7 +336,36 @@ void APoyingStageDirector::RetryCurrentStage()
         Hero->ClearHardLockOn();
     }
 
+    if (UPoyingPoolSubsystem* Pool = GetWorld() ? GetWorld()->GetSubsystem<UPoyingPoolSubsystem>() : nullptr)
+    {
+        Pool->ClearAllActiveProjectiles();
+    }
+
+    ClearStageActors();
+    SpawnStageUnits(CurrentStage);
+
     OnStageChanged.Broadcast(CurrentStage);
+}
+
+FText APoyingStageDirector::GetStageObjectiveText() const
+{
+    if (bVictory)
+    {
+        return FText::Format(NSLOCTEXT("PoyingStage", "ObjVictory", "破营大胜！评级：{0}"), FText::FromString(LastRankLetter));
+    }
+    if (CurrentStage == 1)
+    {
+        return FText::Format(NSLOCTEXT("PoyingStage", "ObjStage1", "第一关：肃清外营敌军（剩余 {0}）"), FText::AsNumber(CountLivingEnemiesInStage(1)));
+    }
+    if (CurrentStage == 2)
+    {
+        if (!bBannerCaptured)
+        {
+            return NSLOCTEXT("PoyingStage", "ObjStage2Captain", "第二关：斩杀百夫长，夺取营旗");
+        }
+        return NSLOCTEXT("PoyingStage", "ObjStage2Advance", "营旗已夺！穿过内门直取主将");
+    }
+    return NSLOCTEXT("PoyingStage", "ObjStage3", "第三关：击败营地主将");
 }
 
 void APoyingStageDirector::SaveCheckpoint(int32 StageIdx, const FVector& SpawnLoc)

@@ -4,7 +4,9 @@ DerivedDataCache/
 Intermediate/
 Saved/
 .vs/
+.vsconfig
 *.sln
+*.slnx
 *.exe
 *.apk
 *.idsig
