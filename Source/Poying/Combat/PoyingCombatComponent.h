@@ -1,0 +1,149 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "Core/PoyingCombatTypes.h"
+#include "Data/PoyingMoveDataAsset.h"
+#include "Data/PoyingWeaponDataAsset.h"
+#include "PoyingCombatComponent.generated.h"
+
+class APoyingHeroCharacter;
+class APoyingEnemyCharacter;
+class UPoyingBladeTraceComponent;
+class UPoyingBoonComponent;
+
+UENUM(BlueprintType)
+enum class EPoyingCombatInput : uint8
+{
+    None,
+    Light,
+    Heavy,
+    Dodge,
+    Musou,
+    Guard
+};
+
+UENUM(BlueprintType)
+enum class EPoyingCalloutType : uint8
+{
+    None,
+    JustDodge,
+    Deflect,
+    Explosion,
+    GuardBreak,
+    Parry,
+    AirSlam,
+    BossSlain
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnPoyingCalloutTriggered, EPoyingCalloutType, Callout, float, Duration);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnPoyingHitConfirmed, AActor*, Target, int32, Damage, bool, bBlocked);
+
+UCLASS(ClassGroup = (Poying), meta = (BlueprintSpawnableComponent))
+class POYING_API UPoyingCombatComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UPoyingCombatComponent();
+
+    virtual void BeginPlay() override;
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void SetActiveWeaponData(UPoyingWeaponDataAsset* NewWeaponData);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void QueueCombatInput(EPoyingCombatInput InputKey);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void SetComboWindowOpen(bool bOpen);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void SetSteeringWindowOpen(bool bOpen) { bSteeringWindowOpen = bOpen; }
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void OnMoveMontageEnded();
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void TriggerJustDodge();
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void TriggerPerfectParry(const FVector& AttackerLocation);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void AddMusou(float Amount);
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    EPoyingMoveType GetCurrentMove() const { return CurrentMove; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    float GetMusouPercent() const { return MusouGauge / MaxMusou; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    int32 GetComboCount() const { return ComboCount; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsSteeringWindowOpen() const { return bSteeringWindowOpen; }
+
+    UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
+    FOnPoyingCalloutTriggered OnCalloutTriggered;
+
+    UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
+    FOnPoyingHitConfirmed OnHitConfirmed;
+
+protected:
+    UFUNCTION()
+    void HandleBladeHitActor(AActor* HitActor, const FHitResult& HitResult);
+
+    bool CanConsumeQueuedInputNow() const;
+    void ExecuteMove(EPoyingCombatInput InputKey);
+    bool HasAirborneEnemyNearby() const;
+    void StartBossKillCam(float RealDurationSeconds = 0.45f, float GlobalDilation = 0.2f);
+
+    static camp::Move ToCoreMove(EPoyingMoveType InMove);
+    static EPoyingMoveType FromCoreMove(camp::Move InMove);
+    static camp::Key ToCoreKey(EPoyingCombatInput InKey);
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Combat")
+    TObjectPtr<UPoyingWeaponDataAsset> ActiveWeaponData;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Combat")
+    float InputBufferDuration = 0.22f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Combat")
+    float MaxMusou = 100.f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Combat")
+    float ParryShockRadiusCm = 300.f;
+
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|State")
+    EPoyingMoveType CurrentMove = EPoyingMoveType::Idle;
+
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|State")
+    float MusouGauge = 0.f;
+
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|State")
+    int32 ComboCount = 0;
+
+private:
+    TWeakObjectPtr<APoyingHeroCharacter> HeroOwner;
+    TWeakObjectPtr<UPoyingBladeTraceComponent> BladeTrace;
+    TWeakObjectPtr<UPoyingBoonComponent> BoonComp;
+
+    EPoyingCombatInput QueuedInput = EPoyingCombatInput::None;
+    float InputBufferRemaining = 0.f;
+    float MoveElapsedSeconds = 0.f;
+    float ComboTimerRemaining = 0.f;
+    float JustDodgeSurgeTimer = 0.f;
+    float KillCamRemainingRealSeconds = 0.f;
+
+    int32 CurrentSwingHits = 0;
+    float CurrentSwingHitstopUsedSec = 0.f;
+    bool bFrozenOnceThisSwing = false;
+    bool bComboWindowOpen = false;
+    bool bSteeringWindowOpen = false;
+    bool bSurgeActive = false;
+
+    camp::FeedbackTiming CoreTiming{};
+};

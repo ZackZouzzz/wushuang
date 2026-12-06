@@ -1,0 +1,135 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Characters/PoyingCharacterBase.h"
+#include "Data/PoyingEnemyDataAsset.h"
+#include "PoyingEnemyCharacter.generated.h"
+
+USTRUCT(BlueprintType)
+struct FPoyingHitRequest
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    TObjectPtr<AActor> Attacker = nullptr;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    FVector HitLocation = FVector::ZeroVector;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    FVector KnockbackDir = FVector::ForwardVector;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    int32 Damage = 1;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    float KnockbackSpeedCm = 190.f;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    float LaunchVerticalSpeedCm = 0.f;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    bool bBreaksFrontalShield = false;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    bool bHeavyImpact = false;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    bool bIgnoreBossPoise = false;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    bool bSurgePowered = false;
+};
+
+USTRUCT(BlueprintType)
+struct FPoyingHitResult
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly, Category = "Poying|Combat")
+    bool bBlockedByShield = false;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Poying|Combat")
+    bool bGuardBroken = false;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Poying|Combat")
+    bool bBossPoiseAbsorbed = false;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Poying|Combat")
+    bool bKilled = false;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Poying|Combat")
+    int32 FinalDamage = 0;
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPoyingEnemyDefeated, APoyingEnemyCharacter*, DefeatedEnemy);
+
+UCLASS()
+class POYING_API APoyingEnemyCharacter : public APoyingCharacterBase
+{
+    GENERATED_BODY()
+
+public:
+    APoyingEnemyCharacter();
+
+    virtual void Tick(float DeltaSeconds) override;
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    FPoyingHitResult ReceiveBladeHit(const FPoyingHitRequest& Request);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void ApplyParryStagger(const FVector& PushDirection, float StunDuration = 1.15f);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void SetAttackTelegraphActive(bool bActive) { bAttackTelegraphActive = bActive; }
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void SetVulnerableWindow(float DurationSeconds) { VulnerableRemaining = FMath::Max(VulnerableRemaining, DurationSeconds); }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsGuardBroken() const { return GuardBrokenRemaining > 0.f; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsVulnerable() const { return VulnerableRemaining > 0.f; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsStunned() const { return StunRemaining > 0.f; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsAttackTelegraphActive() const { return bAttackTelegraphActive; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    EPoyingEnemyKind GetEnemyKind() const { return EnemyData ? EnemyData->EnemyKind : EPoyingEnemyKind::Infantry; }
+
+    UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
+    FOnPoyingEnemyDefeated OnEnemyDefeated;
+
+protected:
+    virtual void BeginPlay() override;
+    void ApplyEnemyDataAsset();
+    void PlayMontageSafe(UAnimMontage* Montage);
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Enemy")
+    TObjectPtr<UPoyingEnemyDataAsset> EnemyData;
+
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Enemy")
+    bool bHasFrontalShield = false;
+
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Enemy")
+    bool bHasAttackPoise = false;
+
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Enemy")
+    float KnockbackResistance = 1.f;
+
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Enemy")
+    float GuardBrokenRemaining = 0.f;
+
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Enemy")
+    float VulnerableRemaining = 0.f;
+
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Enemy")
+    float StunRemaining = 0.f;
+
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Enemy")
+    bool bAttackTelegraphActive = false;
+};

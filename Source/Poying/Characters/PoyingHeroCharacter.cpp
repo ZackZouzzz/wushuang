@@ -1,0 +1,374 @@
+#include "Characters/PoyingHeroCharacter.h"
+#include "Camera/CameraComponent.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Combat/PoyingBladeTraceComponent.h"
+#include "Combat/PoyingBoonComponent.h"
+#include "Combat/PoyingCombatComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Data/PoyingWeaponDataAsset.h"
+#include "Engine/LocalPlayer.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/SpringArmComponent.h"
+
+APoyingHeroCharacter::APoyingHeroCharacter()
+{
+    MaxHP = 10;
+    CurrentHP = MaxHP;
+
+    bUseControllerRotationPitch = false;
+    bUseControllerRotationYaw = false;
+    bUseControllerRotationRoll = false;
+
+    if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+    {
+        MoveComp->bOrientRotationToMovement = true;
+        MoveComp->RotationRate = FRotator(0.f, 720.f, 0.f);
+        MoveComp->MaxWalkSpeed = GuandaoMoveSpeedCm;
+        MoveComp->BrakingDecelerationWalking = 2400.f;
+    }
+
+    CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
+    CameraBoom->SetupAttachment(RootComponent);
+    CameraBoom->TargetArmLength = 420.f;
+    CameraBoom->SocketOffset = FVector(0.f, 35.f, 70.f);
+    CameraBoom->bUsePawnControlRotation = true;
+    CameraBoom->bEnableCameraLag = true;
+    CameraBoom->CameraLagSpeed = 12.f;
+    CameraBoom->ProbeChannel = ECC_Camera;
+
+    FollowCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
+    FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
+    FollowCamera->bUsePawnControlRotation = false;
+    FollowCamera->FieldOfView = 75.f;
+
+    BladeTraceComponent = CreateDefaultSubobject<UPoyingBladeTraceComponent>(TEXT("BladeTraceComponent"));
+    CombatComponent = CreateDefaultSubobject<UPoyingCombatComponent>(TEXT("CombatComponent"));
+    BoonComponent = CreateDefaultSubobject<UPoyingBoonComponent>(TEXT("BoonComponent"));
+}
+
+void APoyingHeroCharacter::BeginPlay()
+{
+    Super::BeginPlay();
+    ApplyActiveWeaponSetup();
+
+    if (APlayerController* PC = Cast<APlayerController>(GetController()))
+    {
+        if (PC->PlayerCameraManager)
+        {
+            PC->PlayerCameraManager->ViewPitchMin = MinCameraPitchDeg;
+            PC->PlayerCameraManager->ViewPitchMax = MaxCameraPitchDeg;
+        }
+        if (CombatMappingContext)
+        {
+            if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+            {
+                Subsystem->AddMappingContext(CombatMappingContext, 0);
+            }
+        }
+    }
+}
+
+void APoyingHeroCharacter::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    UpdateHardLockCamera(DeltaSeconds);
+}
+
+void APoyingHeroCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
+{
+    Super::SetupPlayerInputComponent(PlayerInputComponent);
+
+    if (UEnhancedInputComponent* EnhancedInput = Cast<UEnhancedInputComponent>(PlayerInputComponent))
+    {
+        if (MoveAction)
+        {
+            EnhancedInput->BindAction(MoveAction, ETriggerEvent::Triggered, this, &APoyingHeroCharacter::HandleMove);
+        }
+        if (LookAction)
+        {
+            EnhancedInput->BindAction(LookAction, ETriggerEvent::Triggered, this, &APoyingHeroCharacter::HandleLook);
+        }
+        if (LightAttackAction)
+        {
+            EnhancedInput->BindAction(LightAttackAction, ETriggerEvent::Started, this, &APoyingHeroCharacter::HandleLightAttack);
+        }
+        if (HeavyAttackAction)
+        {
+            EnhancedInput->BindAction(HeavyAttackAction, ETriggerEvent::Started, this, &APoyingHeroCharacter::HandleHeavyAttack);
+        }
+        if (DodgeAction)
+        {
+            EnhancedInput->BindAction(DodgeAction, ETriggerEvent::Started, this, &APoyingHeroCharacter::HandleDodge);
+        }
+        if (GuardAction)
+        {
+            EnhancedInput->BindAction(GuardAction, ETriggerEvent::Started, this, &APoyingHeroCharacter::HandleGuard);
+        }
+        if (MusouAction)
+        {
+            EnhancedInput->BindAction(MusouAction, ETriggerEvent::Started, this, &APoyingHeroCharacter::HandleMusou);
+        }
+        if (ToggleLockAction)
+        {
+            EnhancedInput->BindAction(ToggleLockAction, ETriggerEvent::Started, this, &APoyingHeroCharacter::ToggleHardLockOn);
+        }
+        if (ToggleWeaponStyleAction)
+        {
+            EnhancedInput->BindAction(ToggleWeaponStyleAction, ETriggerEvent::Started, this, &APoyingHeroCharacter::ToggleWeaponStyle);
+        }
+        if (ToggleDebugBladeAction)
+        {
+            EnhancedInput->BindAction(ToggleDebugBladeAction, ETriggerEvent::Started, this, &APoyingHeroCharacter::HandleToggleDebugBlade);
+        }
+    }
+}
+
+void APoyingHeroCharacter::HandleMove(const FInputActionValue& Value)
+{
+    const FVector2D Axis = Value.Get<FVector2D>();
+    if (!Controller || Axis.IsNearlyZero())
+    {
+        return;
+    }
+
+    const FRotator ControlYaw(0.f, Controller->GetControlRotation().Yaw, 0.f);
+    const FVector ForwardDir = FRotationMatrix(ControlYaw).GetUnitAxis(EAxis::X);
+    const FVector RightDir = FRotationMatrix(ControlYaw).GetUnitAxis(EAxis::Y);
+
+    AddMovementInput(ForwardDir, Axis.Y);
+    AddMovementInput(RightDir, Axis.X);
+}
+
+void APoyingHeroCharacter::HandleLook(const FInputActionValue& Value)
+{
+    if (HardLockTarget.IsValid())
+    {
+        return;
+    }
+    const FVector2D Axis = Value.Get<FVector2D>();
+    AddControllerYawInput(Axis.X);
+    AddControllerPitchInput(Axis.Y);
+}
+
+void APoyingHeroCharacter::HandleLightAttack()
+{
+    if (CombatComponent) CombatComponent->QueueCombatInput(EPoyingCombatInput::Light);
+}
+
+void APoyingHeroCharacter::HandleHeavyAttack()
+{
+    if (CombatComponent) CombatComponent->QueueCombatInput(EPoyingCombatInput::Heavy);
+}
+
+void APoyingHeroCharacter::HandleDodge()
+{
+    if (CombatComponent) CombatComponent->QueueCombatInput(EPoyingCombatInput::Dodge);
+}
+
+void APoyingHeroCharacter::HandleGuard()
+{
+    if (CombatComponent) CombatComponent->QueueCombatInput(EPoyingCombatInput::Guard);
+}
+
+void APoyingHeroCharacter::HandleMusou()
+{
+    if (CombatComponent) CombatComponent->QueueCombatInput(EPoyingCombatInput::Musou);
+}
+
+void APoyingHeroCharacter::HandleToggleDebugBlade()
+{
+    if (BladeTraceComponent) BladeTraceComponent->ToggleDebugArc();
+}
+
+void APoyingHeroCharacter::ToggleWeaponStyle()
+{
+    WeaponStyle = (WeaponStyle == EPoyingWeaponStyle::Guandao)
+        ? EPoyingWeaponStyle::TwinHalberd
+        : EPoyingWeaponStyle::Guandao;
+    ApplyActiveWeaponSetup();
+}
+
+void APoyingHeroCharacter::ApplyActiveWeaponSetup()
+{
+    UPoyingWeaponDataAsset* ActiveData = (WeaponStyle == EPoyingWeaponStyle::TwinHalberd)
+        ? TwinHalberdWeaponData.Get()
+        : GuandaoWeaponData.Get();
+
+    if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+    {
+        if (ActiveData)
+        {
+            MoveComp->MaxWalkSpeed = ActiveData->MoveSpeedCm;
+        }
+        else
+        {
+            MoveComp->MaxWalkSpeed = (WeaponStyle == EPoyingWeaponStyle::TwinHalberd)
+                ? TwinHalberdMoveSpeedCm
+                : GuandaoMoveSpeedCm;
+        }
+    }
+
+    if (ActiveData)
+    {
+        if (PrimaryWeaponMesh)
+        {
+            PrimaryWeaponMesh->SetStaticMesh(ActiveData->PrimaryMesh);
+        }
+        if (SecondaryWeaponMesh)
+        {
+            SecondaryWeaponMesh->SetStaticMesh(ActiveData->SecondaryMesh);
+        }
+        if (BladeTraceComponent)
+        {
+            BladeTraceComponent->ConfigureWeaponMesh(PrimaryWeaponMesh, ActiveData->BladeRootSocket, ActiveData->BladeMidSocket, ActiveData->BladeTipSocket);
+        }
+    }
+    else if (BladeTraceComponent)
+    {
+        BladeTraceComponent->ConfigureWeaponMesh(PrimaryWeaponMesh);
+    }
+
+    if (CombatComponent)
+    {
+        CombatComponent->SetActiveWeaponData(ActiveData);
+    }
+}
+
+void APoyingHeroCharacter::ToggleHardLockOn()
+{
+    if (HardLockTarget.IsValid())
+    {
+        ClearHardLockOn();
+        return;
+    }
+
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return;
+    }
+
+    AActor* BestTarget = nullptr;
+    float BestDistSq = FMath::Square(HardLockMaxRangeCm);
+    const FVector MyLoc = GetActorLocation();
+
+    for (TActorIterator<APoyingCharacterBase> It(World); It; ++It)
+    {
+        APoyingCharacterBase* Candidate = *It;
+        if (!Candidate || Candidate == this || !Candidate->IsAlive())
+        {
+            continue;
+        }
+        const float DistSq = FVector::DistSquared(MyLoc, Candidate->GetActorLocation());
+        if (DistSq < BestDistSq && HasClearLineOfSight(Candidate))
+        {
+            BestDistSq = DistSq;
+            BestTarget = Candidate;
+        }
+    }
+
+    if (BestTarget)
+    {
+        HardLockTarget = BestTarget;
+        if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+        {
+            MoveComp->bOrientRotationToMovement = false;
+            MoveComp->bUseControllerDesiredRotation = true;
+        }
+    }
+}
+
+void APoyingHeroCharacter::ClearHardLockOn()
+{
+    HardLockTarget.Reset();
+    if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+    {
+        MoveComp->bUseControllerDesiredRotation = false;
+        MoveComp->bOrientRotationToMovement = true;
+    }
+}
+
+void APoyingHeroCharacter::UpdateHardLockCamera(float DeltaSeconds)
+{
+    if (!HardLockTarget.IsValid())
+    {
+        return;
+    }
+
+    const APoyingCharacterBase* TargetChar = Cast<APoyingCharacterBase>(HardLockTarget.Get());
+    const float Dist = FVector::Dist(GetActorLocation(), HardLockTarget->GetActorLocation());
+    if ((TargetChar && !TargetChar->IsAlive()) || Dist > HardLockMaxRangeCm * 1.25f)
+    {
+        ClearHardLockOn();
+        return;
+    }
+
+    if (Controller)
+    {
+        const FVector AimFrom = GetActorLocation() + FVector(0.f, 0.f, 60.f);
+        const FVector AimTo = HardLockTarget->GetActorLocation() + FVector(0.f, 0.f, 40.f);
+        const FRotator DesiredRot = (AimTo - AimFrom).Rotation();
+        const FRotator CurrentRot = Controller->GetControlRotation();
+        const FRotator Smoothed = FMath::RInterpTo(CurrentRot, FRotator(FMath::Clamp(DesiredRot.Pitch - 10.f, MinCameraPitchDeg, MaxCameraPitchDeg), DesiredRot.Yaw, 0.f), DeltaSeconds, HardLockCameraInterpSpeed);
+        Controller->SetControlRotation(Smoothed);
+    }
+}
+
+AActor* APoyingHeroCharacter::FindSoftLockTarget(float SearchRadiusCm, float HalfConeDeg) const
+{
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return nullptr;
+    }
+
+    const FVector MyLoc = GetActorLocation();
+    const FVector Forward = GetActorForwardVector().GetSafeNormal2D();
+    const float MinDot = FMath::Cos(FMath::DegreesToRadians(HalfConeDeg));
+
+    AActor* BestTarget = nullptr;
+    float BestDistSq = FMath::Square(SearchRadiusCm);
+
+    for (TActorIterator<APoyingCharacterBase> It(World); It; ++It)
+    {
+        APoyingCharacterBase* Candidate = *It;
+        if (!Candidate || Candidate == this || !Candidate->IsAlive())
+        {
+            continue;
+        }
+        const FVector ToTarget = Candidate->GetActorLocation() - MyLoc;
+        const float DistSq = ToTarget.SizeSquared2D();
+        if (DistSq < 400.f || DistSq > BestDistSq)
+        {
+            continue;
+        }
+        const float Dot = FVector::DotProduct(Forward, ToTarget.GetSafeNormal2D());
+        if (Dot >= MinDot && HasClearLineOfSight(Candidate))
+        {
+            BestDistSq = DistSq;
+            BestTarget = Candidate;
+        }
+    }
+
+    return BestTarget;
+}
+
+bool APoyingHeroCharacter::HasClearLineOfSight(const AActor* Target) const
+{
+    if (!Target || !GetWorld())
+    {
+        return false;
+    }
+    FHitResult Hit;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(PoyingLineOfSight), false, this);
+    Params.AddIgnoredActor(Target);
+    const FVector Start = GetActorLocation() + FVector(0.f, 0.f, 50.f);
+    const FVector End = Target->GetActorLocation() + FVector(0.f, 0.f, 50.f);
+    return !GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params);
+}

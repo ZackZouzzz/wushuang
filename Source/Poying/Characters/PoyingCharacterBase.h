@@ -1,0 +1,68 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Character.h"
+#include "PoyingCharacterBase.generated.h"
+
+class UStaticMeshComponent;
+
+UCLASS(Abstract)
+class POYING_API APoyingCharacterBase : public ACharacter
+{
+    GENERATED_BODY()
+
+public:
+    APoyingCharacterBase();
+
+    virtual void Tick(float DeltaSeconds) override;
+
+    // Applies local hitstop (CustomTimeDilation) without affecting global time or camera responsiveness.
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void ApplyLocalHitstop(float DurationSeconds, float Dilation = 0.02f);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void TriggerHitFlash(float DurationSeconds = 0.15f);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void Heal(int32 Amount);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void SetCurrentHP(int32 NewHP);
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsAlive() const { return CurrentHP > 0; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    int32 GetCurrentHP() const { return CurrentHP; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    int32 GetMaxHP() const { return MaxHP; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    FName GetWeaponSocketName() const { return PrimaryWeaponSocketName; }
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Combat")
+    int32 MaxHP = 10;
+
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Combat")
+    int32 CurrentHP = 10;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Sockets")
+    FName PrimaryWeaponSocketName = TEXT("hand_r_weapon");
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Sockets")
+    FName SecondaryWeaponSocketName = TEXT("hand_l_weapon");
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Components")
+    TObjectPtr<UStaticMeshComponent> PrimaryWeaponMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Components")
+    TObjectPtr<UStaticMeshComponent> SecondaryWeaponMesh;
+
+private:
+    float HitstopRemainingRealSeconds = 0.f;
+    float HitFlashRemainingSeconds = 0.f;
+};

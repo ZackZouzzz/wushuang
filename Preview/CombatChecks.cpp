@@ -270,6 +270,26 @@ int main(){
     lockTest.toggleLockOn();
     assert(lockTest.getLockedEnemy() == nullptr);
 
+    // 15. Core/PoyingBoonRules aggregation & 25-combo Bloodlust threshold
+    {
+        std::vector<BoonId> boons = {BoonId::GaleBladeWave, BoonId::IronParryShock, BoonId::BloodlustCombo, BoonId::HeavyGuardCrusher};
+        BoonModifiers lowCombo = aggregateBoons(boons, 10);
+        assert(lowCombo.enableSweepBladeWave && lowCombo.parryRadiusBonus > 1.f);
+        assert(std::abs(lowCombo.attackSpeedScale - 1.f) < 1e-4f && std::abs(lowCombo.heavyDamageScale - 1.2f) < 1e-4f);
+        BoonModifiers highCombo = aggregateBoons(boons, 25);
+        assert(highCombo.attackSpeedScale > 1.14f && highCombo.musouGainScale > 1.14f);
+    }
+
+    // 16. Core/PoyingRankEvaluator & Core/PoyingCrowdRules invariants
+    {
+        assert(rankGradeLetter(evaluateRankGrade({GameMode::Campaign, 120.f, 2, 18})) == 'S');
+        assert(rankGradeLetter(evaluateRankGrade({GameMode::Campaign, 190.f, 6, 8})) == 'A');
+        assert(rankGradeLetter(evaluateRankGrade({GameMode::Campaign, 260.f, 10, 4})) == 'B');
+        assert(crowd::canClaimAttackToken(0.f, 1) && !crowd::canClaimAttackToken(0.f, crowd::kMaxActiveAttackers));
+        Vec orbit = crowd::computeOrbitStep({0.f, 2.0f}, 2.0f, 0, .5f);
+        assert(orbit.length() > .1f);
+    }
+
     return 0;
 }
 
