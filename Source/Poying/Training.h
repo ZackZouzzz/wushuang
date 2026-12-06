@@ -3,120 +3,17 @@
 #include <array>
 #include <cmath>
 #include <vector>
+#include "Core/PoyingCombatTypes.h"
+#include "Core/PoyingMoveRules.h"
+#include "Core/PoyingCrowdRules.h"
+#include "Core/PoyingBoonRules.h"
+#include "Core/PoyingRankEvaluator.h"
 
 namespace camp {
-constexpr float pi = 3.14159265f;
-inline float clamp(float x,float a,float b){ return std::max(a,std::min(b,x)); }
-inline float angle(float a){ return std::remainder(a,2*pi); }
-struct Vec {
-    float x=0,y=0;
-    Vec operator+(Vec b) const {return {x+b.x,y+b.y};}
-    Vec operator-(Vec b) const {return {x-b.x,y-b.y};}
-    Vec operator*(float k) const {return {x*k,y*k};}
-    float length() const {return std::hypot(x,y);}
-};
-inline Vec unitVec(Vec v){ float d=v.length(); return d>.0001f ? v*(1.f/d) : Vec{0,1}; }
-inline Vec forward(float yaw){ return {std::sin(yaw),std::cos(yaw)}; }
-inline float bearing(Vec d){ return std::atan2(d.x,d.y); }
-
-enum class GameMode { Drill, Campaign, Siege };
-enum class HeroStyle { Guandao, TwinHalberd };
-enum class Move { Idle, Light, Return, Chop, Lift, Sweep, Whirl, AirSlam, Guard, Musou, Dodge };
-enum class Key { None, Light, Heavy, Dodge, Musou, Guard };
-enum class UnitKind { Infantry, Shield, Captain, General, Archer };
-enum class BossAttack { None, Slam, Sweep, Charge };
-enum class PropKind { OilJar, SupplyCrate };
-enum class PickupKind { MeatBun, WarWine };
-enum class Callout { None, JustDodge, Deflect, Explosion, GuardBreak, Heal, Wine, Parry, AirSlam };
-
-struct Swing { float prep, active, recover, start, end, reach, force; int damage; };
-inline Swing swing(Move m, HeroStyle style=HeroStyle::Guandao){
-    if(style==HeroStyle::TwinHalberd){
-        switch(m){
-        case Move::Light:   return {.055f,.095f,.15f,-1.25f, 1.25f,2.28f,1.7f,1};
-        case Move::Return:  return {.052f,.098f,.15f, 1.30f,-1.30f,2.32f,1.8f,1};
-        case Move::Chop:    return {.110f,.110f,.20f, -.50f,  .50f,2.78f,4.4f,2};
-        case Move::Lift:    return {.100f,.130f,.22f, -.88f,  .88f,2.65f,3.8f,3};
-        case Move::Whirl:   return {.150f,.200f,.30f,-2.75f, 2.75f,3.22f,8.2f,3};
-        case Move::AirSlam: return {.115f,.130f,.24f, -.70f,  .70f,2.95f,7.2f,4};
-        case Move::Musou:   return {.050f,1.08f,.24f,-2.35f, 2.35f,3.40f,3.2f,2};
-        default:            return {.160f,.180f,.27f,-1.95f, 1.95f,3.10f,7.4f,3};
-        }
-    }
-    switch(m){
-    case Move::Light:   return {.075f,.115f,.19f,-1.40f, 1.30f,2.45f,1.9f,1};
-    case Move::Return:  return {.070f,.120f,.19f, 1.40f,-1.40f,2.50f,1.9f,1};
-    case Move::Chop:    return {.170f,.120f,.26f, -.52f,  .55f,2.80f,4.2f,2};
-    case Move::Lift:    return {.130f,.150f,.28f, -.72f,  .77f,2.80f,4.0f,3};
-    case Move::Whirl:   return {.200f,.240f,.38f,-2.62f, 2.62f,3.45f,8.8f,3};
-    case Move::AirSlam: return {.145f,.140f,.28f, -.65f,  .65f,3.05f,7.8f,4};
-    case Move::Musou:   return {.060f,1.00f,.28f,-2.25f, 2.25f,3.50f,3.4f,2};
-    default:            return {.220f,.210f,.34f,-1.87f, 1.87f,3.30f,8.0f,3};
-    }
-}
-inline int musouPhaseCount(HeroStyle style){ return style==HeroStyle::TwinHalberd ? 8 : 5; }
-inline float musouPhaseLen(HeroStyle style){ return style==HeroStyle::TwinHalberd ? .135f : .20f; }
-inline Swing musouSlice(int phase, HeroStyle style=HeroStyle::Guandao){
-    int last = musouPhaseCount(style) - 1;
-    float dur = musouPhaseLen(style);
-    if(phase>=last) return {0.f,dur,0.f,-pi,pi,4.20f,10.6f,4};
-    float dir = (phase%2==0) ? 1.f : -1.f;
-    float arc = style==HeroStyle::TwinHalberd ? 2.40f : 2.25f;
-    int dmg = style==HeroStyle::TwinHalberd ? (phase%2==1 ? 2 : 1) : 2;
-    return {0.f,dur,0.f,-arc*dir,arc*dir,3.45f,3.0f,dmg};
-}
-
-struct Soldier {
-    Vec pos{}, velocity{};
-    float yaw=pi, stun=0, flash=0, height=0, vz=0, warning=0, wait=0, fallen=0;
-    float guardBroken=0, vulnerable=0, attackTimer=0;
-    int hp=3, maxHp=3, stageTag=1;
-    UnitKind kind=UnitKind::Infantry;
-    BossAttack bossMove=BossAttack::None;
-    bool shield=false, struck=false, blocked=false, dashHitHero=false;
-};
-
-struct Projectile {
-    Vec pos{}, vel{};
-    float yaw=0, ttl=0;
-    int stageTag=1;
-    bool active=false;
-};
-
-struct CampProp {
-    Vec pos{};
-    PropKind kind=PropKind::OilJar;
-    int stageTag=1;
-    bool intact=true, dropsWine=false;
-};
-
-struct Pickup {
-    Vec pos{};
-    PickupKind kind=PickupKind::MeatBun;
-    int stageTag=1;
-    bool active=false;
-};
-
-struct Blast { Vec pos{}; float ttl=0, radius=3.25f; bool golden=false; };
-
-struct Impact { Vec pos{}; float ttl=0; bool metal=false, heavy=false; };
-
-struct DamagePopup { Vec pos{}; float height=1.2f, ttl=0; int amount=0; bool crit=false; };
-
-struct FeedbackTiming {
-    float inputBuffer=.22f, lightStop=.026f, sweepStop=.045f, guardStop=.035f, maxSweepStop=.068f;
-};
-
-struct StageSnapshot {
-    int stage=1, hp=10, kills=0, bestHits=0, musouUsed=0;
-    int maxCombo=0, damageTaken=0, perfectDodges=0, deflectCount=0;
-    float musou=0, time=0;
-    Vec startPos{0,-1};
-};
 
 struct Training {
     static constexpr float maxMusou = 100.f;
-    static constexpr int maxActiveAttackers = 2;
+    static constexpr int maxActiveAttackers = crowd::kMaxActiveAttackers;
 
     FeedbackTiming timing;
     GameMode mode=GameMode::Drill;
@@ -174,10 +71,7 @@ struct Training {
     }
 
     int rankGrade() const {
-        float t = victory ? clearTime : time;
-        if(mode==GameMode::Drill) return (t<=18.f && damageTaken==0) ? 3 : (t<=32.f && damageTaken<=2) ? 2 : 1;
-        if(mode==GameMode::Siege) return (t<=48.f && damageTaken<=3) ? 3 : (t<=80.f && damageTaken<=6) ? 2 : 1;
-        return (t<=145.f && damageTaken<=4 && maxCombo>=10) ? 3 : (t<=220.f && damageTaken<=8) ? 2 : 1;
+        return evaluateRankGrade({mode, victory ? clearTime : time, damageTaken, maxCombo});
     }
 
     Soldier makeUnit(UnitKind kind, Vec p, float facing, float waitDelay, int stg=1){
@@ -582,24 +476,15 @@ struct Training {
         Move previous=move;
         surgeActive=false;
         slamBurstDone=false;
-        if(key==Key::Musou){
-            move=Move::Musou;
+        move = resolveComboMove(previous, key, hasAirborneEnemyNearby());
+        if(move==Move::Musou){
             musou=0; musouPhase=-1; ++musouUsed; ++musouSerial;
-        } else if(key==Key::Dodge){
-            move=Move::Dodge;
+        } else if(move==Move::Dodge){
             dodgeTriggered=false;
-        } else if(key==Key::Guard){
-            move=Move::Guard;
-        } else if(key==Key::Heavy){
-            if((previous==Move::Lift || hasAirborneEnemyNearby()) && previous!=Move::Light && previous!=Move::Return){
-                move=Move::AirSlam;
-                setCallout(Callout::AirSlam, .95f);
-            } else {
-                move = (previous==Move::Light) ? Move::Lift : (previous==Move::Return) ? Move::Whirl : Move::Sweep;
-            }
+        } else if(move==Move::AirSlam){
+            setCallout(Callout::AirSlam, .95f);
             if(perfectTimer>0){ surgeActive=true; perfectTimer=0; }
-        } else {
-            move = (previous==Move::Light) ? Move::Return : (previous==Move::Return) ? Move::Chop : Move::Light;
+        } else if(move!=Move::Guard){
             if(perfectTimer>0){ surgeActive=true; perfectTimer=0; }
         }
         if(input.length()>.1f) yaw=bearing(input);
@@ -728,14 +613,12 @@ struct Training {
             if(s.hp<=0) onEnemyDefeated(s);
 
             if(move!=Move::Musou){
-                float baseStop = (move==Move::Sweep||move==Move::Whirl) ? timing.sweepStop : timing.lightStop;
-                float cap = (move==Move::Sweep||move==Move::Whirl) ? timing.maxSweepStop : timing.lightStop + .016f;
+                float addStop = computeAdditionalHitstop(move, timing, frozenOnce, stopUsed);
                 if(!frozenOnce){
-                    stop = baseStop; stopUsed = baseStop; frozenOnce = true;
+                    stop = addStop; stopUsed = addStop; frozenOnce = true;
                     if(heavyImpact) ++heavySerial;
-                } else if(stopUsed < cap){
-                    float extra = std::min(.009f, cap - stopUsed);
-                    stop += extra; stopUsed += extra;
+                } else if(addStop > 0.f){
+                    stop += addStop; stopUsed += addStop;
                 }
             } else if(isMusouFinisher && !frozenOnce){
                 stop = timing.sweepStop; frozenOnce = true; ++heavySerial;
@@ -750,7 +633,7 @@ struct Training {
             if(now < total.prep || old > total.prep + total.active) return;
             int totalPhases = musouPhaseCount(heroStyle);
             float pLen = musouPhaseLen(heroStyle);
-            int phase = clamp(int((now - total.prep) / pLen), 0, totalPhases - 1);
+            int phase = std::max(0, std::min(int((now - total.prep) / pLen), totalPhases - 1));
             if(phase != musouPhase){
                 musouPhase = phase;
                 frozenOnce = false;
@@ -901,18 +784,7 @@ struct Training {
         if(!live) move=Move::Idle;
 
         if(live && !holdingPose){
-            bool ready = (move==Move::Idle);
-            if((queued==Key::Musou && musou>=maxMusou && move!=Move::Musou) || (queued==Key::Guard && move!=Move::Musou && move!=Move::Dodge)){
-                ready = true;
-            } else if(move==Move::Guard){
-                ready = (elapsed >= .16f);
-            } else if(move!=Move::Idle && move!=Move::Dodge && move!=Move::Musou){
-                Swing a=heroSwing(move);
-                bool heavyCommit = (move==Move::Sweep || move==Move::Whirl || move==Move::AirSlam);
-                bool earlyDodge = (queued==Key::Dodge && hits>0 && !heavyCommit);
-                float cancelTail = earlyDodge ? -.015f : (heavyCommit ? .20f : .045f);
-                ready = elapsed >= a.prep + a.active + cancelTail;
-            }
+            bool ready = canConsumeQueuedInput(move, queued, elapsed, hits, musou, maxMusou, heroStyle);
             if(queued!=Key::None && ready) begin(queued, input);
             buffer -= dt;
             if(buffer<=0) queued=Key::None;
@@ -1147,15 +1019,12 @@ struct Training {
 
             s.yaw += clamp(angle(bearing(delta)-s.yaw), -2.5f*dt, 2.5f*dt);
             s.wait -= dt;
-            float speed = (s.kind==UnitKind::Captain) ? 1.28f : (s.shield ? .78f : 1.08f);
-            float engageDist = (s.kind==UnitKind::Captain) ? 1.50f : 1.25f;
-            bool canClaimToken = (s.wait <= 0 && threats < maxActiveAttackers);
+            float speed = crowd::unitMoveSpeed(s.kind, s.shield);
+            float engageDist = crowd::unitEngageDistance(s.kind);
+            bool canClaimToken = crowd::canClaimAttackToken(s.wait, threats, maxActiveAttackers);
 
-            if(mode!=GameMode::Drill && threats >= maxActiveAttackers && dist < 2.25f){
-                float orbitDir = (idx%2==0) ? 1.f : -1.f;
-                Vec tang{-delta.y/std::max(.1f,dist)*orbitDir, delta.x/std::max(.1f,dist)*orbitDir};
-                Vec stepVec = tang * (.65f*dt);
-                if(dist < 1.85f) stepVec = stepVec - unitVec(delta)*(.55f*dt);
+            if(mode!=GameMode::Drill && threats >= maxActiveAttackers && dist < crowd::kOrbitEngageRadius){
+                Vec stepVec = crowd::computeOrbitStep(delta, dist, int(idx), dt);
                 s.pos = constrainPos(s.pos, s.pos + stepVec, false, s.stageTag);
             } else if(dist > engageDist){
                 s.pos = constrainPos(s.pos, s.pos + unitVec(delta)*(dt*speed), false, s.stageTag);

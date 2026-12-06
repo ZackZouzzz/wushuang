@@ -2,11 +2,18 @@
     "FileVersion": 3,
     "EngineAssociation": "5.4",
     "Category": "Games",
-    "Description": "Poying gate training arena",
-    "Modules": [{ "Name": "Poying", "Type": "Runtime", "LoadingPhase": "Default" }],
+    "Description": "Poying - Three Kingdoms Musou Action Game (UE 5.4 Mainline)",
+    "Modules": [
+        {
+            "Name": "Poying",
+            "Type": "Runtime",
+            "LoadingPhase": "Default"
+        }
+    ],
     "Plugins": [
-        { "Name": "ProceduralMeshComponent", "Enabled": true },
-        { "Name": "EnhancedInput", "Enabled": true }
+        { "Name": "EnhancedInput", "Enabled": true },
+        { "Name": "Niagara", "Enabled": true },
+        { "Name": "MotionWarping", "Enabled": true },
+        { "Name": "ProceduralMeshComponent", "Enabled": true }
     ]
 }
-
