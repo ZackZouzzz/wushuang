@@ -7,6 +7,15 @@
 
 class APoyingEnemyCharacter;
 
+UENUM(BlueprintType)
+enum class EPoyingDifficultyTier : uint8
+{
+    Easy,
+    Normal,
+    Hard,
+    Shura
+};
+
 UCLASS()
 class POYING_API UPoyingCrowdSubsystem : public UWorldSubsystem
 {
@@ -43,9 +52,25 @@ public:
     UFUNCTION(BlueprintPure, Category = "Poying|Crowd")
     FVector ComputeOrbitMoveTarget(const APoyingEnemyCharacter* Enemy, const FVector& HeroLocation, float OrbitRadiusCm = 240.f) const;
 
-    // Throttles distant enemy skeletal tick & dynamic shadows (>10m / >12m) to hold 60 FPS in 30-enemy crowds.
+    // 3-tier distance-layered AI/Actor/SkeletalMesh tick & shadow budgeting for 100-enemy crowds.
     UFUNCTION(BlueprintCallable, Category = "Poying|Performance")
     void UpdateCrowdPerformanceBudgets(const FVector& HeroLocation);
+
+    // Triggers morale rout on all alive regular (non-Captain, non-General) enemies.
+    UFUNCTION(BlueprintCallable, Category = "Poying|Crowd")
+    void RoutAllRegularEnemies();
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Crowd")
+    void SetDifficultyTier(EPoyingDifficultyTier NewTier);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Crowd")
+    EPoyingDifficultyTier CycleDifficultyTier();
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Crowd")
+    EPoyingDifficultyTier GetDifficultyTier() const;
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Crowd")
+    FText GetDifficultyDisplayText() const;
 
 private:
     void PruneInvalidEntries();
@@ -56,5 +81,6 @@ private:
     UPROPERTY()
     TArray<TWeakObjectPtr<APoyingEnemyCharacter>> ActiveTokenHolders;
 
-    int32 MaxActiveAttackers = camp::crowd::kMaxActiveAttackers;
+    EPoyingDifficultyTier DifficultyTier = EPoyingDifficultyTier::Normal;
+    int32 MaxActiveAttackers = 3;
 };

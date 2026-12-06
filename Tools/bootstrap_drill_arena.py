@@ -406,6 +406,11 @@ def build_drill_arena_map(enemy_bps, bp_jar, bp_gm):
     dir_cdo.set_editor_property("shield_class", enemy_bps["BP_Enemy_Shield"].generated_class())
     dir_cdo.set_editor_property("archer_class", enemy_bps["BP_Enemy_Archer"].generated_class())
     dir_cdo.set_editor_property("captain_class", enemy_bps["BP_Enemy_Captain"].generated_class())
+    general_bp_path = f"{bp_dir}/BP_Enemy_General"
+    if EDITOR_ASSET.does_asset_exist(general_bp_path):
+        bp_gen = EDITOR_ASSET.load_asset(general_bp_path)
+        if bp_gen is not None:
+            dir_cdo.set_editor_property("general_class", bp_gen.generated_class())
     dir_cdo.set_editor_property("oil_jar_class", bp_jar.generated_class())
     unreal.BlueprintEditorLibrary.compile_blueprint(bp_director)
     EDITOR_ASSET.save_loaded_asset(bp_director)

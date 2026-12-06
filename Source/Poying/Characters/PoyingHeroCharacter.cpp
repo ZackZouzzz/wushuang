@@ -1,15 +1,19 @@
 #include "Characters/PoyingHeroCharacter.h"
+#include "Animation/AnimSequence.h"
 #include "Blueprint/UserWidget.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Combat/PoyingAudioComponent.h"
 #include "Combat/PoyingBladeTraceComponent.h"
 #include "Combat/PoyingBoonComponent.h"
 #include "Combat/PoyingCombatComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Data/PoyingWeaponDataAsset.h"
 #include "Engine/GameInstance.h"
 #include "Engine/LocalPlayer.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Platform/PoyingPlatformSubsystem.h"
 #include "EngineUtils.h"
@@ -57,12 +61,25 @@ APoyingHeroCharacter::APoyingHeroCharacter()
     BladeTraceComponent = CreateDefaultSubobject<UPoyingBladeTraceComponent>(TEXT("BladeTraceComponent"));
     CombatComponent = CreateDefaultSubobject<UPoyingCombatComponent>(TEXT("CombatComponent"));
     BoonComponent = CreateDefaultSubobject<UPoyingBoonComponent>(TEXT("BoonComponent"));
+    AudioComponent = CreateDefaultSubobject<UPoyingAudioComponent>(TEXT("AudioComponent"));
 }
 
 void APoyingHeroCharacter::BeginPlay()
 {
     Super::BeginPlay();
     ApplyActiveWeaponSetup();
+
+    if (USkeletalMeshComponent* SkelMesh = GetMesh())
+    {
+        if (SkelMesh->GetSkeletalMeshAsset() != nullptr && (IdleAnim != nullptr || RunAnim != nullptr))
+        {
+            SkelMesh->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+            UAnimSequence* StartAnim = IdleAnim ? IdleAnim.Get() : RunAnim.Get();
+            SkelMesh->PlayAnimation(StartAnim, true);
+            ActivePlayedAnim = StartAnim;
+            LastAnimMove = EPoyingMoveType::Idle;
+        }
+    }
 
     if (APlayerController* PC = Cast<APlayerController>(GetController()))
     {
@@ -89,6 +106,7 @@ void APoyingHeroCharacter::Tick(float DeltaSeconds)
         HurtInvulnRemaining = FMath::Max(0.f, HurtInvulnRemaining - DeltaSeconds);
     }
     UpdateHardLockCamera(DeltaSeconds);
+    UpdateCharacterAnimation();
 }
 
 void APoyingHeroCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -304,9 +322,22 @@ void APoyingHeroCharacter::ApplyActiveWeaponSetup()
 
     if (ActiveData)
     {
-        if (PrimaryWeaponMesh)
+        if (PrimaryWeaponMesh && ActiveData->PrimaryMesh)
         {
             PrimaryWeaponMesh->SetStaticMesh(ActiveData->PrimaryMesh);
+            const bool bIsPlaceholderCube = (ActiveData->PrimaryMesh == DefaultCubeMesh.Get())
+                || ActiveData->PrimaryMesh->GetPathName().Contains(TEXT("/Engine/BasicShapes/Cube"));
+            if (!bIsPlaceholderCube)
+            {
+                PrimaryWeaponMesh->EmptyOverrideMaterials();
+                PrimaryWeaponMesh->SetRelativeLocation(FVector::ZeroVector);
+                PrimaryWeaponMesh->SetRelativeRotation(FRotator::ZeroRotator);
+                const FVector CurScale = PrimaryWeaponMesh->GetRelativeScale3D();
+                if (CurScale.Equals(FVector(0.08f, 1.9f, 0.14f), 0.01f) || CurScale.Equals(FVector(2.1f, 0.08f, 0.14f), 0.01f))
+                {
+                    PrimaryWeaponMesh->SetRelativeScale3D(FVector::OneVector);
+                }
+            }
         }
         if (SecondaryWeaponMesh)
         {
@@ -408,6 +439,62 @@ void APoyingHeroCharacter::UpdateHardLockCamera(float DeltaSeconds)
     }
 }
 
+void APoyingHeroCharacter::UpdateCharacterAnimation()
+{
+    USkeletalMeshComponent* SkelMesh = GetMesh();
+    if (!SkelMesh || SkelMesh->GetSkeletalMeshAsset() == nullptr || SkelMesh->GetAnimationMode() != EAnimationMode::AnimationSingleNode)
+    {
+        return;
+    }
+
+    const EPoyingMoveType CurrentMove = CombatComponent ? CombatComponent->GetCurrentMove() : EPoyingMoveType::Idle;
+    UAnimSequence* TargetAnim = nullptr;
+    bool bLoop = true;
+
+    if (CurrentMove == EPoyingMoveType::Idle)
+    {
+        bLoop = true;
+        TargetAnim = (GetVelocity().Size2D() > 25.f && RunAnim) ? RunAnim.Get() : IdleAnim.Get();
+    }
+    else if (CurrentMove == EPoyingMoveType::Dodge)
+    {
+        bLoop = false;
+        TargetAnim = DodgeAnim ? DodgeAnim.Get() : (RunAnim ? RunAnim.Get() : IdleAnim.Get());
+    }
+    else if (CurrentMove == EPoyingMoveType::Musou)
+    {
+        bLoop = true;
+        TargetAnim = MusouAnim ? MusouAnim.Get() : (HeavyAttackAnim ? HeavyAttackAnim.Get() : LightAttackAnim.Get());
+    }
+    else if (CurrentMove == EPoyingMoveType::Sweep
+        || CurrentMove == EPoyingMoveType::Lift
+        || CurrentMove == EPoyingMoveType::C3_Rush
+        || CurrentMove == EPoyingMoveType::Whirl
+        || CurrentMove == EPoyingMoveType::C5_LaunchWave
+        || CurrentMove == EPoyingMoveType::C6_Finisher
+        || CurrentMove == EPoyingMoveType::AirSlam)
+    {
+        bLoop = false;
+        TargetAnim = HeavyAttackAnim ? HeavyAttackAnim.Get() : LightAttackAnim.Get();
+    }
+    else
+    {
+        bLoop = false;
+        TargetAnim = LightAttackAnim ? LightAttackAnim.Get() : HeavyAttackAnim.Get();
+    }
+
+    const bool bAnimChanged = (TargetAnim != ActivePlayedAnim.Get());
+    const bool bNewCombatMove = (CurrentMove != LastAnimMove && CurrentMove != EPoyingMoveType::Idle);
+
+    if (TargetAnim && (bAnimChanged || bNewCombatMove))
+    {
+        SkelMesh->PlayAnimation(TargetAnim, bLoop);
+        ActivePlayedAnim = TargetAnim;
+    }
+
+    LastAnimMove = CurrentMove;
+}
+
 AActor* APoyingHeroCharacter::FindSoftLockTarget(float SearchRadiusCm, float HalfConeDeg) const
 {
     UWorld* World = GetWorld();
@@ -494,7 +581,10 @@ bool APoyingHeroCharacter::ReceiveEnemyHit(int32 Damage, const FVector& Attacker
             Damage = 1;
         }
 
-        CombatComponent->ResetComboOnDamage();
+        if (!CombatComponent->HasSuperArmor())
+        {
+            CombatComponent->ResetComboOnDamage();
+        }
     }
 
     SetCurrentHP(CurrentHP - Damage);

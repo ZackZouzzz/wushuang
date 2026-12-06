@@ -118,7 +118,32 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         }
     }
 
-    // Top-right: Combo counter
+    // Top-right (Y = 22): Bold KO Counter inside a compact dark-iron badge
+    if (UBorder* KOBackdrop = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("KOCounterBackdrop")))
+    {
+        KOBackdrop->SetBrushColor(FLinearColor(0.06f, 0.05f, 0.06f, 0.78f));
+        KOBackdrop->SetPadding(FMargin(14.f, 5.f));
+        KOBackdrop->SetVisibility(ESlateVisibility::HitTestInvisible);
+
+        KOCounterText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("KOCounterText"));
+        if (KOCounterText)
+        {
+            StyleHUDText(KOCounterText, 26, true, FLinearColor(1.0f, 0.82f, 0.32f, 1.0f), FVector2D(2.f, 2.f));
+            KOCounterText->SetJustification(ETextJustify::Right);
+            KOCounterText->SetText(NSLOCTEXT("PoyingHUD", "KOCounterDefault", "击破 0"));
+            KOBackdrop->SetContent(KOCounterText);
+        }
+
+        if (UCanvasPanelSlot* KOSlot = RootCanvas->AddChildToCanvas(KOBackdrop))
+        {
+            KOSlot->SetAnchors(FAnchors(1.f, 0.f, 1.f, 0.f));
+            KOSlot->SetAlignment(FVector2D(1.f, 0.f));
+            KOSlot->SetPosition(FVector2D(-36.f, 22.f));
+            KOSlot->SetAutoSize(true);
+        }
+    }
+
+    // Top-right (Y = 76): Combo counter (shifted below KO counter so they never overlap)
     ComboText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ComboText"));
     if (ComboText)
     {
@@ -129,7 +154,7 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         {
             ComboSlot->SetAnchors(FAnchors(1.f, 0.f, 1.f, 0.f));
             ComboSlot->SetAlignment(FVector2D(1.f, 0.f));
-            ComboSlot->SetPosition(FVector2D(-36.f, 28.f));
+            ComboSlot->SetPosition(FVector2D(-36.f, 76.f));
             ComboSlot->SetAutoSize(true);
         }
     }
@@ -207,6 +232,29 @@ void UPoyingHUDWidget::BuildDefaultLayout()
                 }
             }
 
+            if (USizeBox* BossPoiseSizeBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("BossPoiseSizeBox")))
+            {
+                BossPoiseSizeBox->SetWidthOverride(560.f);
+                BossPoiseSizeBox->SetHeightOverride(8.f);
+                BossPoiseSizeBox->SetVisibility(ESlateVisibility::HitTestInvisible);
+
+                BossPoiseBar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), TEXT("BossPoiseBar"));
+                if (BossPoiseBar)
+                {
+                    BossPoiseBar->SetFillColorAndOpacity(FLinearColor(0.95f, 0.72f, 0.15f, 1.0f));
+                    BossPoiseBar->SetPercent(1.f);
+                    BossPoiseBar->SetVisibility(ESlateVisibility::Collapsed);
+                    BossPoiseSizeBox->AddChild(BossPoiseBar);
+                }
+
+                if (UVerticalBoxSlot* PoiseSlot = BossBox->AddChildToVerticalBox(BossPoiseSizeBox))
+                {
+                    PoiseSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+                    PoiseSlot->SetHorizontalAlignment(HAlign_Center);
+                    PoiseSlot->SetPadding(FMargin(0.f, 4.f, 0.f, 0.f));
+                }
+            }
+
             BossBarContainer->SetContent(BossBox);
         }
 
@@ -230,7 +278,7 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         {
             CalloutSlot->SetAnchors(FAnchors(0.5f, 0.f, 0.5f, 0.f));
             CalloutSlot->SetAlignment(FVector2D(0.5f, 0.f));
-            CalloutSlot->SetPosition(FVector2D(0.f, 132.f));
+            CalloutSlot->SetPosition(FVector2D(0.f, 144.f));
             CalloutSlot->SetAutoSize(true);
         }
     }
@@ -312,7 +360,7 @@ void UPoyingHUDWidget::BuildDefaultLayout()
             ControlHintsText->SetText(NSLOCTEXT(
                 "PoyingHUD",
                 "ControlHints",
-                "WASD 移动 | 鼠标 视角 | J/左键 轻斩 | K/右键 横扫 | Space 闪避 | E 弹反 | L 无双 | Q 切兵器 | F 锁定 | R 重置 | Tab 切换30人围攻"));
+                "WASD 移动 | 鼠标 视角 | J/左键 轻斩 | K/右键 横扫 | Space 闪避 | E 弹反 | L 无双 | Q 切兵器 | F 锁定 | R 重置 | Tab 切换演武规模"));
             HintsBackdrop->SetContent(ControlHintsText);
         }
 
@@ -377,6 +425,7 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
         if (BoundCombat.IsValid())
         {
             UpdateCombo(BoundCombat->GetComboCount());
+            UpdateKOCount(BoundCombat->GetTotalKO());
         }
     }
 
@@ -422,12 +471,24 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
         }
     }
 
+    // Smoothed live FPS / Frame-Time telemetry badge
+    static float SmoothedDelta = 1.f / 60.f;
+    if (InDeltaTime > KINDA_SMALL_NUMBER && InDeltaTime < 1.f)
+    {
+        SmoothedDelta = FMath::Lerp(SmoothedDelta, InDeltaTime, 0.1f);
+    }
+    const float SafeDelta = FMath::Max(SmoothedDelta, 0.0001f);
+    const int32 SmoothedFPS = FMath::RoundToInt(1.f / SafeDelta);
+    const float FrameTimeMs = SafeDelta * 1000.f;
+    const FString PerfBadge = FString::Printf(TEXT("%d FPS · %.1fms"), SmoothedFPS, FrameTimeMs);
+
     // Update live Stage Objective & Victory overlay
+    FText ObjectiveBase;
     if (CachedStageDirector.IsValid())
     {
         if (CachedStageDirector->IsVictory())
         {
-            UpdateStageObjective(NSLOCTEXT("PoyingHUD", "ObjVictory", "破营大捷！按 R 重开"));
+            ObjectiveBase = NSLOCTEXT("PoyingHUD", "ObjVictory", "破营大捷！按 R 重开");
             if (!bVictoryBannerShown)
             {
                 bVictoryBannerShown = true;
@@ -449,31 +510,49 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
             const int32 StageIdx = CachedStageDirector->GetCurrentStage();
             if (StageIdx <= 1)
             {
-                UpdateStageObjective(NSLOCTEXT("PoyingHUD", "ObjStage1", "第一战段 · 营门突破"));
+                ObjectiveBase = NSLOCTEXT("PoyingHUD", "ObjStage1", "第一战段 · 营门突破");
             }
             else if (StageIdx == 2)
             {
                 if (!CachedStageDirector->IsBannerCaptured())
                 {
-                    UpdateStageObjective(NSLOCTEXT("PoyingHUD", "ObjStage2Banner", "第二战段 · 斩杀营旗队长截断增援"));
+                    ObjectiveBase = NSLOCTEXT("PoyingHUD", "ObjStage2Banner", "第二战段 · 斩杀营旗队长截断增援");
                 }
                 else
                 {
-                    UpdateStageObjective(NSLOCTEXT("PoyingHUD", "ObjStage2GateOpen", "内门已开 · 突入中军大帐"));
+                    ObjectiveBase = NSLOCTEXT("PoyingHUD", "ObjStage2GateOpen", "内门已开 · 突入中军大帐");
                 }
             }
             else
             {
-                UpdateStageObjective(NSLOCTEXT("PoyingHUD", "ObjStage3", "第三战段 · 中军决战 击败守将"));
+                ObjectiveBase = NSLOCTEXT("PoyingHUD", "ObjStage3", "第三战段 · 中军决战 击败守将");
             }
         }
     }
     else if (CachedDrillDirector.IsValid())
     {
-        const bool bIsSiege30 = CachedDrillDirector->GetActivePreset() == EPoyingDrillPreset::Siege30;
-        UpdateStageObjective(bIsSiege30
-            ? NSLOCTEXT("PoyingHUD", "ObjDrillSiege30", "三十人同屏围攻压测场")
-            : NSLOCTEXT("PoyingHUD", "ObjDrillGate6", "营门练刀场（6人基准）"));
+        switch (CachedDrillDirector->GetActivePreset())
+        {
+        case EPoyingDrillPreset::Musou100:
+            ObjectiveBase = NSLOCTEXT("PoyingHUD", "ObjDrillMusou100", "百人无双演武场（100普兵+5精英+1守将 · Tab切换）");
+            break;
+        case EPoyingDrillPreset::Siege30:
+            ObjectiveBase = NSLOCTEXT("PoyingHUD", "ObjDrillSiege30", "三十人同屏围攻压测场");
+            break;
+        case EPoyingDrillPreset::GateDrill6:
+        default:
+            ObjectiveBase = NSLOCTEXT("PoyingHUD", "ObjDrillGate6", "营门练刀场（6人基准）");
+            break;
+        }
+    }
+
+    if (!ObjectiveBase.IsEmpty())
+    {
+        UpdateStageObjective(FText::FromString(FString::Printf(TEXT("%s  |  %s"), *ObjectiveBase.ToString(), *PerfBadge)));
+    }
+    else
+    {
+        UpdateStageObjective(FText::FromString(PerfBadge));
     }
 
     // Periodic scan (every 0.15s) for living Camp General or Banner Captain
@@ -509,14 +588,15 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
             const float BossRatio = BossMaxHP > 0
                 ? FMath::Clamp(static_cast<float>(ActiveBoss->GetCurrentHP()) / static_cast<float>(BossMaxHP), 0.f, 1.f)
                 : 0.f;
+            const float BossPoiseRatio = FMath::Clamp(ActiveBoss->GetPoisePercent(), 0.f, 1.f);
             const FText BossLabel = ActiveBoss->GetEnemyKind() == EPoyingEnemyKind::General
                 ? NSLOCTEXT("PoyingHUD", "BossNameGeneral", "中军守将")
                 : NSLOCTEXT("PoyingHUD", "BossNameCaptain", "营旗队长");
-            UpdateBossBar(true, BossLabel, BossRatio);
+            UpdateBossBar(true, BossLabel, BossRatio, BossPoiseRatio);
         }
         else
         {
-            UpdateBossBar(false, FText::GetEmpty(), 0.f);
+            UpdateBossBar(false, FText::GetEmpty(), 0.f, 0.f);
         }
     }
 }
@@ -525,6 +605,7 @@ void UPoyingHUDWidget::BindToHero(APoyingHeroCharacter* Hero)
 {
     BoundHero = Hero;
     bVitalsInitialized = false;
+    LastDisplayedKO = -1;
     if (!Hero)
     {
         return;
@@ -539,10 +620,12 @@ void UPoyingHUDWidget::BindToHero(APoyingHeroCharacter* Hero)
         Combat->OnHitConfirmed.AddUniqueDynamic(this, &UPoyingHUDWidget::HandleCombatHit);
         UpdateHeroVitals(Hero->GetCurrentHP(), Hero->GetMaxHP(), Combat->GetMusouPercent());
         UpdateCombo(Combat->GetComboCount());
+        UpdateKOCount(Combat->GetTotalKO());
     }
     else
     {
         UpdateHeroVitals(Hero->GetCurrentHP(), Hero->GetMaxHP(), 0.f);
+        UpdateKOCount(0);
     }
 }
 
@@ -580,7 +663,22 @@ void UPoyingHUDWidget::UpdateCombo(int32 ComboCount)
     }
 }
 
-void UPoyingHUDWidget::UpdateBossBar(bool bVisible, const FText& BossName, float HealthPercent)
+void UPoyingHUDWidget::UpdateKOCount(int32 TotalKO)
+{
+    const int32 ClampedKO = FMath::Max(0, TotalKO);
+    if (ClampedKO == LastDisplayedKO)
+    {
+        return;
+    }
+    LastDisplayedKO = ClampedKO;
+
+    if (KOCounterText)
+    {
+        KOCounterText->SetText(FText::FromString(FString::Printf(TEXT("击破 %d"), ClampedKO)));
+    }
+}
+
+void UPoyingHUDWidget::UpdateBossBar(bool bVisible, const FText& BossName, float HealthPercent, float PoisePercent)
 {
     const ESlateVisibility Vis = bVisible ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
     if (BossBarContainer)
@@ -591,6 +689,11 @@ void UPoyingHUDWidget::UpdateBossBar(bool bVisible, const FText& BossName, float
     {
         BossHealthBar->SetVisibility(Vis);
         BossHealthBar->SetPercent(FMath::Clamp(HealthPercent, 0.f, 1.f));
+    }
+    if (BossPoiseBar)
+    {
+        BossPoiseBar->SetVisibility(Vis);
+        BossPoiseBar->SetPercent(FMath::Clamp(PoisePercent, 0.f, 1.f));
     }
     if (BossNameText)
     {
@@ -627,9 +730,11 @@ void UPoyingHUDWidget::ShowCallout(EPoyingCalloutType CalloutType, float Duratio
     case EPoyingCalloutType::Explosion:  Label = NSLOCTEXT("PoyingHUD", "CalloutExplosion", "火油破阵！"); break;
     case EPoyingCalloutType::GuardBreak: Label = NSLOCTEXT("PoyingHUD", "CalloutGuardBreak", "破盾硬直！"); break;
     case EPoyingCalloutType::Parry:      Label = NSLOCTEXT("PoyingHUD", "CalloutParry", "铁壁弹反！"); break;
-    case EPoyingCalloutType::AirSlam:    Label = NSLOCTEXT("PoyingHUD", "CalloutAirSlam", "裂地重劈！"); break;
-    case EPoyingCalloutType::BossSlain:  Label = NSLOCTEXT("PoyingHUD", "CalloutBossSlain", "敌将讨取！"); break;
-    default:                             Label = FText::GetEmpty(); break;
+    case EPoyingCalloutType::AirSlam:      Label = NSLOCTEXT("PoyingHUD", "CalloutAirSlam", "裂地重劈！"); break;
+    case EPoyingCalloutType::BossSlain:    Label = NSLOCTEXT("PoyingHUD", "CalloutBossSlain", "敌将讨取！"); break;
+    case EPoyingCalloutType::Milestone50:  Label = NSLOCTEXT("PoyingHUD", "CalloutMilestone50", "五十人斩！所向披靡！"); break;
+    case EPoyingCalloutType::Milestone100: Label = NSLOCTEXT("PoyingHUD", "CalloutMilestone100", "百人斩！一骑当千！"); break;
+    default:                               Label = FText::GetEmpty(); break;
     }
 
     if (CalloutText)
@@ -655,6 +760,7 @@ void UPoyingHUDWidget::HandleCombatHit(AActor* Target, int32 Damage, bool bBlock
     {
         UpdateHeroVitals(BoundHero->GetCurrentHP(), BoundHero->GetMaxHP(), BoundCombat->GetMusouPercent());
         UpdateCombo(BoundCombat->GetComboCount());
+        UpdateKOCount(BoundCombat->GetTotalKO());
     }
 }
 

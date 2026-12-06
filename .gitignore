@@ -16,4 +16,7 @@ Saved/
 Android/poying-release.keystore
 Steam/build_output/
 steam_appid.txt
+Packaged/
+Tools/__pycache__/
+Tools/IncomingAssets/
 

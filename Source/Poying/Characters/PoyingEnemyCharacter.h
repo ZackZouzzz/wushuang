@@ -39,6 +39,9 @@ struct FPoyingHitRequest
 
     UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
     bool bSurgePowered = false;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    float PoiseDamage = 15.f;
 };
 
 USTRUCT(BlueprintType)
@@ -95,6 +98,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
     void SetVulnerableWindow(float DurationSeconds) { VulnerableRemaining = FMath::Max(VulnerableRemaining, DurationSeconds); }
 
+    UFUNCTION(BlueprintCallable, Category = "Poying|AI")
+    void TriggerMoraleRout();
+
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
     bool IsGuardBroken() const { return GuardBrokenRemaining > 0.f; }
 
@@ -105,6 +111,12 @@ public:
     bool IsStunned() const { return StunRemaining > 0.f; }
 
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsKnockedDown() const { return KnockdownRemaining > 0.f; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|AI")
+    bool IsRouting() const { return bIsRouting; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
     bool IsAttackTelegraphActive() const { return bAttackTelegraphActive; }
 
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
@@ -113,12 +125,16 @@ public:
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
     EPoyingEnemyKind GetEnemyKind() const { return EnemyData ? EnemyData->EnemyKind : EPoyingEnemyKind::Infantry; }
 
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    float GetPoisePercent() const { return MaxPoise > KINDA_SMALL_NUMBER ? FMath::Clamp(CurrentPoise / MaxPoise, 0.f, 1.f) : 0.f; }
+
     UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
     FOnPoyingEnemyDefeated OnEnemyDefeated;
 
 protected:
     virtual void BeginPlay() override;
     void ApplyEnemyDataAsset();
+    void InitPoiseForRole();
     void ApplyRoleVisuals();
     void PlayMontageSafe(UAnimMontage* Montage);
 
@@ -134,6 +150,12 @@ protected:
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Enemy")
     float KnockbackResistance = 1.f;
 
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Enemy", meta = (ClampMin = "1.0"))
+    float MaxPoise = 15.f;
+
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Enemy")
+    float CurrentPoise = 15.f;
+
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Enemy")
     float GuardBrokenRemaining = 0.f;
 
@@ -142,6 +164,12 @@ protected:
 
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Enemy")
     float StunRemaining = 0.f;
+
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Enemy")
+    float KnockdownRemaining = 0.f;
+
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|AI")
+    bool bIsRouting = false;
 
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Enemy")
     bool bAttackTelegraphActive = false;
@@ -159,4 +187,6 @@ private:
     float BossChargeActiveRemaining = 0.f;
     FVector BossChargeDir = FVector::ForwardVector;
     bool bBossChargeHitHero = false;
+    float TimeSinceLastHit = 0.f;
+    bool bChainKnockedThisFlight = false;
 };

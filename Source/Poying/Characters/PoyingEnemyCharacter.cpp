@@ -33,6 +33,7 @@ APoyingEnemyCharacter::APoyingEnemyCharacter()
 void APoyingEnemyCharacter::BeginPlay()
 {
     ApplyEnemyDataAsset();
+    InitPoiseForRole();
     Super::BeginPlay();
     ApplyRoleVisuals();
 }
@@ -67,7 +68,31 @@ void APoyingEnemyCharacter::ApplyEnemyDataAsset()
         SecondaryWeaponMesh->SetStaticMesh(EnemyData->ShieldMesh);
     }
 
+    InitPoiseForRole();
     ApplyRoleVisuals();
+}
+
+void APoyingEnemyCharacter::InitPoiseForRole()
+{
+    switch (GetEnemyKind())
+    {
+    case EPoyingEnemyKind::General:
+        MaxPoise = 100.f;
+        break;
+    case EPoyingEnemyKind::Captain:
+        MaxPoise = 60.f;
+        break;
+    case EPoyingEnemyKind::Shield:
+        MaxPoise = 40.f;
+        break;
+    case EPoyingEnemyKind::Infantry:
+    case EPoyingEnemyKind::Archer:
+    default:
+        MaxPoise = 15.f;
+        break;
+    }
+    CurrentPoise = MaxPoise;
+    TimeSinceLastHit = 0.f;
 }
 
 void APoyingEnemyCharacter::ApplyRoleVisuals()
@@ -159,6 +184,76 @@ void APoyingEnemyCharacter::Tick(float DeltaSeconds)
     {
         StunRemaining = FMath::Max(0.f, StunRemaining - DeltaSeconds);
     }
+    if (KnockdownRemaining > 0.f)
+    {
+        KnockdownRemaining = FMath::Max(0.f, KnockdownRemaining - DeltaSeconds);
+    }
+
+    // Visual knockdown pitch tilt (-75 deg while knocked down, smoothly recover to 0 deg)
+    {
+        const float TargetPitch = (KnockdownRemaining > 0.f) ? -75.f : 0.f;
+        const float InterpSpeed = (KnockdownRemaining > 0.f) ? 14.f : 8.f;
+        if (BodyVisualMesh)
+        {
+            FRotator BodyRot = BodyVisualMesh->GetRelativeRotation();
+            if (!FMath::IsNearlyEqual(BodyRot.Pitch, TargetPitch, 0.1f))
+            {
+                BodyRot.Pitch = FMath::FInterpTo(BodyRot.Pitch, TargetPitch, DeltaSeconds, InterpSpeed);
+                BodyVisualMesh->SetRelativeRotation(BodyRot);
+            }
+        }
+        if (USkeletalMeshComponent* SkelMesh = GetMesh())
+        {
+            if (SkelMesh->GetSkeletalMeshAsset() != nullptr)
+            {
+                FRotator MeshRot = SkelMesh->GetRelativeRotation();
+                if (!FMath::IsNearlyEqual(MeshRot.Pitch, TargetPitch, 0.1f))
+                {
+                    MeshRot.Pitch = FMath::FInterpTo(MeshRot.Pitch, TargetPitch, DeltaSeconds, InterpSpeed);
+                    SkelMesh->SetRelativeRotation(MeshRot);
+                }
+            }
+        }
+    }
+
+    // Passive poise regen after 3s without taking a hit
+    TimeSinceLastHit += DeltaSeconds;
+    if (IsAlive() && TimeSinceLastHit >= 3.f && CurrentPoise < MaxPoise)
+    {
+        CurrentPoise = FMath::Min(MaxPoise, CurrentPoise + (MaxPoise * 0.25f) * DeltaSeconds);
+    }
+
+    // Bowling chain knockback when launched at high velocity
+    const FVector CurrentVel = GetVelocity();
+    const float Speed2D = static_cast<float>(CurrentVel.Size2D());
+    if (Speed2D < 150.f)
+    {
+        bChainKnockedThisFlight = false;
+    }
+    else if (IsAlive() && IsStunned() && Speed2D >= 380.f)
+    {
+        if (UWorld* World = GetWorld())
+        {
+            const FVector MyLoc = GetActorLocation();
+            constexpr double ChainRadiusSq = 85.0 * 85.0;
+            for (TActorIterator<APoyingEnemyCharacter> It(World); It; ++It)
+            {
+                APoyingEnemyCharacter* Other = *It;
+                if (!Other || Other == this || !Other->IsAlive() || Other->bChainKnockedThisFlight)
+                {
+                    continue;
+                }
+                if (FVector::DistSquared2D(MyLoc, Other->GetActorLocation()) <= ChainRadiusSq)
+                {
+                    Other->bChainKnockedThisFlight = true;
+                    Other->StunRemaining = FMath::Max(Other->StunRemaining, 0.55f);
+                    Other->bAttackTelegraphActive = false;
+                    Other->LaunchCharacter(FVector(CurrentVel.X * 0.72, CurrentVel.Y * 0.72, 120.0), true, false);
+                    Other->TriggerHitFlash(0.10f);
+                }
+            }
+        }
+    }
 
     if (FallbackTelegraphRemaining > 0.f)
     {
@@ -166,7 +261,7 @@ void APoyingEnemyCharacter::Tick(float DeltaSeconds)
         if (FallbackTelegraphRemaining <= 0.f)
         {
             FallbackTelegraphRemaining = 0.f;
-            if (bAttackTelegraphActive && IsAlive() && !IsStunned())
+            if (bAttackTelegraphActive && IsAlive() && !IsStunned() && !IsKnockedDown())
             {
                 ExecuteTelegraphedAttack();
             }
@@ -320,7 +415,7 @@ void APoyingEnemyCharacter::SetAttackTelegraphActive(bool bActive)
 
 void APoyingEnemyCharacter::StartTelegraphedAttack(float FallbackWindupSeconds)
 {
-    if (!IsAlive() || IsStunned() || bAttackTelegraphActive)
+    if (!IsAlive() || IsStunned() || IsKnockedDown() || bAttackTelegraphActive)
     {
         return;
     }
@@ -340,7 +435,7 @@ void APoyingEnemyCharacter::StartTelegraphedAttack(float FallbackWindupSeconds)
 
 void APoyingEnemyCharacter::StartBossChargeRush(const FVector& TargetLocation)
 {
-    if (!IsAlive() || IsStunned() || IsBossCharging())
+    if (!IsAlive() || IsStunned() || IsKnockedDown() || IsBossCharging())
     {
         return;
     }
@@ -458,6 +553,8 @@ FPoyingHitResult APoyingEnemyCharacter::ReceiveBladeHit(const FPoyingHitRequest&
         Result.bGuardBroken = true;
     }
 
+    TimeSinceLastHit = 0.f;
+
     int32 Damage = Request.Damage + (Request.bSurgePowered ? 2 : 0);
     if (VulnerableRemaining > 0.f && Request.bHeavyImpact)
     {
@@ -465,12 +562,35 @@ FPoyingHitResult APoyingEnemyCharacter::ReceiveBladeHit(const FPoyingHitRequest&
         VulnerableRemaining = 0.f;
     }
 
-    const bool bPoiseActive = bHasAttackPoise && (bAttackTelegraphActive || IsBossCharging()) && !Request.bIgnoreBossPoise && !Request.bSurgePowered;
-    Result.bBossPoiseAbsorbed = bPoiseActive;
-    Result.FinalDamage = FMath::Max(1, Damage);
+    const float EffectivePoiseDamage = FMath::Max(0.f, Request.PoiseDamage) * (Request.bSurgePowered ? 1.35f : 1.f);
+    CurrentPoise = FMath::Max(0.f, CurrentPoise - EffectivePoiseDamage);
 
+    Result.FinalDamage = FMath::Max(1, Damage);
     CurrentHP = FMath::Max(0, CurrentHP - Result.FinalDamage);
     Result.bKilled = (CurrentHP <= 0);
+
+    const EPoyingEnemyKind Kind = GetEnemyKind();
+    const bool bHasPoiseBreakRole = (Kind == EPoyingEnemyKind::Captain || Kind == EPoyingEnemyKind::General || Kind == EPoyingEnemyKind::Shield);
+    bool bPoiseBrokenNow = false;
+    if (bHasPoiseBreakRole && CurrentPoise <= 0.f && !Result.bKilled)
+    {
+        bPoiseBrokenNow = true;
+        CurrentPoise = MaxPoise;
+        StunRemaining = FMath::Max(StunRemaining, 1.6f);
+        VulnerableRemaining = FMath::Max(VulnerableRemaining, 1.8f);
+        GuardBrokenRemaining = FMath::Max(GuardBrokenRemaining, 2.0f);
+        bAttackTelegraphActive = false;
+        bBossChargingWindup = false;
+        BossChargeWindupRemaining = 0.f;
+        BossChargeActiveRemaining = 0.f;
+        if (UWorld* World = GetWorld())
+        {
+            DrawDebugString(World, GetActorLocation() + FVector(0.f, 0.f, 155.f), TEXT("破韧!"), nullptr, FColor(255, 215, 0), 1.1f, true, 1.8f);
+        }
+    }
+
+    const bool bPoiseActive = !bPoiseBrokenNow && bHasAttackPoise && (bAttackTelegraphActive || IsBossCharging()) && !Request.bIgnoreBossPoise && !Request.bSurgePowered;
+    Result.bBossPoiseAbsorbed = bPoiseActive;
 
     if (UWorld* World = GetWorld())
     {
@@ -481,8 +601,13 @@ FPoyingHitResult APoyingEnemyCharacter::ReceiveBladeHit(const FPoyingHitRequest&
 
     if (!bPoiseActive)
     {
-        StunRemaining = Request.bHeavyImpact ? 0.72f : 0.42f;
+        StunRemaining = FMath::Max(StunRemaining, Request.bHeavyImpact ? 0.72f : 0.42f);
         bAttackTelegraphActive = false;
+
+        if (Request.bHeavyImpact && Request.LaunchVerticalSpeedCm >= 250.f && !Result.bKilled)
+        {
+            KnockdownRemaining = 1.15f;
+        }
 
         const FVector LaunchDir = Request.KnockbackDir.GetSafeNormal2D();
         FVector LaunchVel = LaunchDir * (Request.KnockbackSpeedCm * KnockbackResistance);
@@ -547,6 +672,33 @@ void APoyingEnemyCharacter::ApplyParryStagger(const FVector& PushDirection, floa
     if (EnemyData && EnemyData->GuardBreakMontage)
     {
         PlayMontageSafe(EnemyData->GuardBreakMontage);
+    }
+}
+
+void APoyingEnemyCharacter::TriggerMoraleRout()
+{
+    if (!IsAlive() || bIsRouting)
+    {
+        return;
+    }
+
+    const EPoyingEnemyKind Kind = GetEnemyKind();
+    if (Kind == EPoyingEnemyKind::General || Kind == EPoyingEnemyKind::Captain)
+    {
+        return;
+    }
+
+    bIsRouting = true;
+    SetAttackTelegraphActive(false);
+
+    if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+    {
+        MoveComp->MaxWalkSpeed *= 1.35f;
+    }
+
+    if (UWorld* World = GetWorld())
+    {
+        DrawDebugString(World, GetActorLocation() + FVector(0.f, 0.f, 140.f), TEXT("溃逃!"), nullptr, FColor::Yellow, 2.0f, true, 1.6f);
     }
 }
 

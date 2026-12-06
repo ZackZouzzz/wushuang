@@ -9,6 +9,8 @@
 
 class APoyingHeroCharacter;
 class APoyingEnemyCharacter;
+class UCameraComponent;
+class USpringArmComponent;
 class UPoyingBladeTraceComponent;
 class UPoyingBoonComponent;
 
@@ -33,9 +35,12 @@ enum class EPoyingCalloutType : uint8
     GuardBreak,
     Parry,
     AirSlam,
-    BossSlain
+    BossSlain,
+    Milestone50,
+    Milestone100
 };
 
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPoyingSwingStarted, EPoyingMoveType, MoveType);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnPoyingCalloutTriggered, EPoyingCalloutType, Callout, float, Duration);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnPoyingHitConfirmed, AActor*, Target, int32, Damage, bool, bBlocked);
 
@@ -84,6 +89,12 @@ public:
     int32 GetComboCount() const { return ComboCount; }
 
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    int32 GetTotalKO() const { return TotalKO; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool HasSuperArmor() const;
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
     bool IsSteeringWindowOpen() const { return bSteeringWindowOpen; }
 
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
@@ -91,6 +102,9 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
     void ResetComboOnDamage() { ComboCount = 0; ComboTimerRemaining = 0.f; }
+
+    UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
+    FOnPoyingSwingStarted OnSwingStarted;
 
     UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
     FOnPoyingCalloutTriggered OnCalloutTriggered;
@@ -106,9 +120,14 @@ protected:
     void ExecuteMove(EPoyingCombatInput InputKey);
     bool HasAirborneEnemyNearby() const;
     void StartBossKillCam(float RealDurationSeconds = 0.45f, float GlobalDilation = 0.2f);
+    void TriggerCameraFovKick(float KickDeltaDeg);
+    void TriggerCameraShake(float MagnitudeCm, float DurationSeconds);
     void TickFallbackMove(float DeltaTime);
     void PerformFallbackSweepArc(const camp::Swing& SwingData, float LoRad, float HiRad, const FColor& TrailColor, float PrevAngleRad, float CurrAngleRad);
+    EPoyingMoveType ResolveNextMove(EPoyingMoveType Previous, EPoyingCombatInput InputKey, bool bAirborneNearby) const;
 
+    static camp::Swing GetSwingDataForMove(EPoyingMoveType InMove, camp::HeroStyle Style);
+    static bool IsHeavyCommitMove(EPoyingMoveType InMove);
     static camp::Move ToCoreMove(EPoyingMoveType InMove);
     static EPoyingMoveType FromCoreMove(camp::Move InMove);
     static camp::Key ToCoreKey(EPoyingCombatInput InKey);
@@ -134,10 +153,20 @@ protected:
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|State")
     int32 ComboCount = 0;
 
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|State")
+    int32 TotalKO = 0;
+
 private:
     TWeakObjectPtr<APoyingHeroCharacter> HeroOwner;
+    TWeakObjectPtr<UCameraComponent> HeroCamera;
+    TWeakObjectPtr<USpringArmComponent> HeroCameraBoom;
     TWeakObjectPtr<UPoyingBladeTraceComponent> BladeTrace;
     TWeakObjectPtr<UPoyingBoonComponent> BoonComp;
+
+    FVector BaseCameraBoomTargetOffset = FVector::ZeroVector;
+    float CameraShakeRemaining = 0.f;
+    float CameraShakeDuration = 0.f;
+    float CameraShakeMagnitude = 0.f;
 
     EPoyingCombatInput QueuedInput = EPoyingCombatInput::None;
     float InputBufferRemaining = 0.f;
@@ -146,6 +175,8 @@ private:
     float ComboTimerRemaining = 0.f;
     float JustDodgeSurgeTimer = 0.f;
     float KillCamRemainingRealSeconds = 0.f;
+    float BaseCameraFov = 75.f;
+    float CurrentFovKickOffset = 0.f;
 
     int32 CurrentSwingHits = 0;
     int32 FallbackMusouPhase = -1;

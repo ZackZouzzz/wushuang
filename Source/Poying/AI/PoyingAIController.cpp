@@ -56,6 +56,19 @@ void APoyingAIController::Tick(float DeltaSeconds)
         return;
     }
 
+    if (Enemy->IsKnockedDown())
+    {
+        StopMovement();
+        if (UWorld* World = GetWorld())
+        {
+            if (UPoyingCrowdSubsystem* Crowd = World->GetSubsystem<UPoyingCrowdSubsystem>())
+            {
+                Crowd->ReleaseAttackToken(Enemy);
+            }
+        }
+        return;
+    }
+
     if (Enemy->IsStunned() || Enemy->IsVulnerable())
     {
         StopMovement();
@@ -73,6 +86,28 @@ void APoyingAIController::Tick(float DeltaSeconds)
     if (!Hero || !Hero->IsAlive())
     {
         StopMovement();
+        return;
+    }
+
+    if (Enemy->IsRouting())
+    {
+        if (UWorld* World = GetWorld())
+        {
+            if (UPoyingCrowdSubsystem* Crowd = World->GetSubsystem<UPoyingCrowdSubsystem>())
+            {
+                Crowd->ReleaseAttackToken(Enemy);
+            }
+        }
+        const FVector EnemyLoc = Enemy->GetActorLocation();
+        const FVector HeroLoc = Hero->GetActorLocation();
+        FVector FleeDir = (EnemyLoc - HeroLoc).GetSafeNormal2D();
+        if (FleeDir.IsNearlyZero())
+        {
+            FleeDir = Enemy->GetActorForwardVector().GetSafeNormal2D();
+        }
+        const FVector FleeTarget = EnemyLoc + FleeDir * 600.f;
+        FaceTargetSmooth(Enemy, FleeTarget, DeltaSeconds, 8.f);
+        MoveToLocation(FleeTarget, 40.f, false, true, false, false);
         return;
     }
 

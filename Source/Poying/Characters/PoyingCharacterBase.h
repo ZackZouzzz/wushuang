@@ -6,6 +6,7 @@
 
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
+class USceneComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
 
@@ -28,6 +29,9 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Visuals")
     void SetSilhouetteColor(FLinearColor NewColor);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Visuals")
+    void SetWeaponSwingTransform(float YawOffsetDeg, float PitchOffsetDeg = 0.f);
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
     void Heal(int32 Amount);
@@ -66,6 +70,18 @@ protected:
     TObjectPtr<UStaticMeshComponent> BodyVisualMesh;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Components")
+    TObjectPtr<UStaticMeshComponent> HeadVisualMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Components")
+    TObjectPtr<UStaticMeshComponent> ShouldersVisualMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Components")
+    TObjectPtr<UStaticMeshComponent> HelmetCrestMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Components")
+    TObjectPtr<USceneComponent> WeaponPivot;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Components")
     TObjectPtr<UStaticMeshComponent> PrimaryWeaponMesh;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Components")
@@ -79,6 +95,9 @@ protected:
 
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> WeaponVisualMID;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> CrestVisualMID;
 
     UPROPERTY(Transient)
     TObjectPtr<UStaticMesh> DefaultCubeMesh;

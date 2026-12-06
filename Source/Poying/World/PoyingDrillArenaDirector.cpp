@@ -1,4 +1,5 @@
 #include "World/PoyingDrillArenaDirector.h"
+#include "AI/PoyingCrowdSubsystem.h"
 #include "Characters/PoyingEnemyCharacter.h"
 #include "Characters/PoyingHeroCharacter.h"
 #include "Combat/PoyingCombatComponent.h"
@@ -9,7 +10,8 @@
 
 APoyingDrillArenaDirector::APoyingDrillArenaDirector()
 {
-    PrimaryActorTick.bCanEverTick = false;
+    PrimaryActorTick.bCanEverTick = true;
+    PrimaryActorTick.TickInterval = 0.2f;
 }
 
 void APoyingDrillArenaDirector::BeginPlay()
@@ -18,11 +20,40 @@ void APoyingDrillArenaDirector::BeginPlay()
     ResetArena();
 }
 
+void APoyingDrillArenaDirector::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return;
+    }
+
+    if (UPoyingCrowdSubsystem* Crowd = World->GetSubsystem<UPoyingCrowdSubsystem>())
+    {
+        if (APoyingHeroCharacter* Hero = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
+        {
+            Crowd->UpdateCrowdPerformanceBudgets(Hero->GetActorLocation());
+        }
+    }
+}
+
 void APoyingDrillArenaDirector::ToggleDrillPreset()
 {
-    ActivePreset = (ActivePreset == EPoyingDrillPreset::GateDrill6)
-        ? EPoyingDrillPreset::Siege30
-        : EPoyingDrillPreset::GateDrill6;
+    switch (ActivePreset)
+    {
+    case EPoyingDrillPreset::GateDrill6:
+        ActivePreset = EPoyingDrillPreset::Siege30;
+        break;
+    case EPoyingDrillPreset::Siege30:
+        ActivePreset = EPoyingDrillPreset::Musou100;
+        break;
+    case EPoyingDrillPreset::Musou100:
+    default:
+        ActivePreset = EPoyingDrillPreset::GateDrill6;
+        break;
+    }
     ResetArena();
 }
 
@@ -72,7 +103,7 @@ void APoyingDrillArenaDirector::ResetArena()
         Hero->SetCurrentHP(Hero->GetMaxHP());
         Hero->ClearHardLockOn();
 
-        if (ActivePreset == EPoyingDrillPreset::Siege30)
+        if (ActivePreset == EPoyingDrillPreset::Siege30 || ActivePreset == EPoyingDrillPreset::Musou100)
         {
             if (UPoyingCombatComponent* Combat = Hero->FindComponentByClass<UPoyingCombatComponent>())
             {
@@ -93,7 +124,7 @@ void APoyingDrillArenaDirector::ResetArena()
         SpawnEnemy(ShieldClass, FVector(460.f, 30.f, 0.f), 180.f);
         SpawnEnemy(ArcherClass, FVector(640.f, -380.f, 0.f), 155.f);
     }
-    else
+    else if (ActivePreset == EPoyingDrillPreset::Siege30)
     {
         // 30-enemy Siege benchmark formation matching Core/Training.h
         for (int32 i = 0; i < 30; ++i)
@@ -112,14 +143,60 @@ void APoyingDrillArenaDirector::ResetArena()
             SpawnEnemy(Cls, Offset, 180.f + FMath::RadiansToDegrees(AngleRad * 0.3f));
         }
     }
+    else
+    {
+        // 100-Enemy Musou Benchmark: 100 Infantry (10x10 phalanx) + 5 Elites + 1 General
+        for (int32 Row = 0; Row < 10; ++Row)
+        {
+            const float X = 300.f + Row * 150.f;
+            for (int32 Col = 0; Col < 10; ++Col)
+            {
+                const float Y = -675.f + Col * 150.f;
+                SpawnEnemy(InfantryClass, FVector(X, Y, 0.f), 180.f);
+            }
+        }
+
+        // 3 Shield vanguard elites in front of the phalanx
+        SpawnEnemy(ShieldClass, FVector(210.f, -220.f, 0.f), 180.f);
+        SpawnEnemy(ShieldClass, FVector(210.f, 0.f, 0.f), 180.f);
+        SpawnEnemy(ShieldClass, FVector(210.f, 220.f, 0.f), 180.f);
+
+        // 2 Captain (or Shield fallback) flank elites at Y = ±450
+        TSubclassOf<APoyingEnemyCharacter> FlankEliteClass = CaptainClass ? CaptainClass : ShieldClass;
+        SpawnEnemy(FlankEliteClass, FVector(750.f, -450.f, 0.f), 180.f);
+        SpawnEnemy(FlankEliteClass, FVector(750.f, 450.f, 0.f), 180.f);
+
+        // 1 Camp General Boss commanding behind the phalanx
+        SpawnEnemy(GeneralClass, FVector(1850.f, 0.f, 0.f), 180.f);
+    }
 
     if (OilJarClass && GetWorld())
     {
         FActorSpawnParameters Params;
         Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
-        if (APoyingDestructibleProp* Jar = GetWorld()->SpawnActor<APoyingDestructibleProp>(OilJarClass, Origin + FVector(380.f, 220.f, 0.f), FRotator::ZeroRotator, Params))
+
+        if (ActivePreset == EPoyingDrillPreset::Musou100)
         {
-            SpawnedActors.Add(Jar);
+            static const FVector JarOffsets[4] = {
+                FVector(480.f, -320.f, 0.f),
+                FVector(480.f, 320.f, 0.f),
+                FVector(1050.f, -420.f, 0.f),
+                FVector(1050.f, 420.f, 0.f)
+            };
+            for (const FVector& JarOffset : JarOffsets)
+            {
+                if (APoyingDestructibleProp* Jar = GetWorld()->SpawnActor<APoyingDestructibleProp>(OilJarClass, Origin + JarOffset, FRotator::ZeroRotator, Params))
+                {
+                    SpawnedActors.Add(Jar);
+                }
+            }
+        }
+        else
+        {
+            if (APoyingDestructibleProp* Jar = GetWorld()->SpawnActor<APoyingDestructibleProp>(OilJarClass, Origin + FVector(380.f, 220.f, 0.f), FRotator::ZeroRotator, Params))
+            {
+                SpawnedActors.Add(Jar);
+            }
         }
     }
 }

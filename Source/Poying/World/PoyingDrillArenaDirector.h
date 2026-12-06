@@ -11,7 +11,8 @@ UENUM(BlueprintType)
 enum class EPoyingDrillPreset : uint8
 {
     GateDrill6  UMETA(DisplayName = "Gate Drill (5 Infantry + 1 Shield + 1 Archer)"),
-    Siege30     UMETA(DisplayName = "30-Enemy Siege Benchmark")
+    Siege30     UMETA(DisplayName = "30-Enemy Siege Benchmark"),
+    Musou100    UMETA(DisplayName = "100-Enemy Musou Benchmark (100+5+1)")
 };
 
 UCLASS()
@@ -23,6 +24,7 @@ public:
     APoyingDrillArenaDirector();
 
     virtual void BeginPlay() override;
+    virtual void Tick(float DeltaSeconds) override;
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Drill")
     void ResetArena();
@@ -51,6 +53,9 @@ protected:
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Drill|Classes")
     TSubclassOf<APoyingEnemyCharacter> CaptainClass;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Drill|Classes")
+    TSubclassOf<APoyingEnemyCharacter> GeneralClass;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Drill|Classes")
     TSubclassOf<APoyingDestructibleProp> OilJarClass;

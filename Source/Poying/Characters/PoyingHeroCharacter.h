@@ -2,9 +2,11 @@
 
 #include "CoreMinimal.h"
 #include "Characters/PoyingCharacterBase.h"
+#include "Data/PoyingMoveDataAsset.h"
 #include "InputActionValue.h"
 #include "PoyingHeroCharacter.generated.h"
 
+class UAnimSequence;
 class USpringArmComponent;
 class UCameraComponent;
 class UInputMappingContext;
@@ -12,6 +14,7 @@ class UInputAction;
 class UPoyingCombatComponent;
 class UPoyingBladeTraceComponent;
 class UPoyingBoonComponent;
+class UPoyingAudioComponent;
 class UPoyingWeaponDataAsset;
 class UPoyingPauseSettingsWidget;
 
@@ -72,6 +75,7 @@ protected:
     void HandleToggleDrillPreset();
     void HandleTogglePause();
     void UpdateHardLockCamera(float DeltaSeconds);
+    void UpdateCharacterAnimation();
     bool HasClearLineOfSight(const AActor* Target) const;
     void ApplyActiveWeaponSetup();
 
@@ -90,11 +94,32 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Combat")
     TObjectPtr<UPoyingBoonComponent> BoonComponent;
 
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Audio")
+    TObjectPtr<UPoyingAudioComponent> AudioComponent;
+
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Weapons")
     TObjectPtr<UPoyingWeaponDataAsset> GuandaoWeaponData;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Weapons")
     TObjectPtr<UPoyingWeaponDataAsset> TwinHalberdWeaponData;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> IdleAnim;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> RunAnim;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> LightAttackAnim;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> HeavyAttackAnim;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> DodgeAnim;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> MusouAnim;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Input")
     TObjectPtr<UInputMappingContext> CombatMappingContext;
@@ -162,5 +187,7 @@ protected:
 private:
     TWeakObjectPtr<AActor> HardLockTarget;
     TWeakObjectPtr<UPoyingPauseSettingsWidget> ActivePauseWidget;
+    TWeakObjectPtr<UAnimSequence> ActivePlayedAnim;
+    EPoyingMoveType LastAnimMove = EPoyingMoveType::Idle;
     float HurtInvulnRemaining = 0.f;
 };

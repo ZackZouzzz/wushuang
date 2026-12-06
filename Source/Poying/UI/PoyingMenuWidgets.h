@@ -3,11 +3,16 @@
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
 #include "Data/PoyingBoonDataAsset.h"
+#include "GameFramework/GameModeBase.h"
 #include "PoyingMenuWidgets.generated.h"
+
+class UButton;
+class USizeBox;
+class UTextBlock;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPoyingBoonSelected, UPoyingBoonDataAsset*, ChosenBoon);
 
-UCLASS(Abstract)
+UCLASS()
 class POYING_API UPoyingTitleWidget : public UUserWidget
 {
     GENERATED_BODY()
@@ -18,6 +23,34 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Menu")
     void QuitToDesktop();
+
+protected:
+    virtual TSharedRef<SWidget> RebuildWidget() override;
+    void BuildDefaultLayout();
+
+    UFUNCTION()
+    void OnStartCampaignClicked();
+
+    UFUNCTION()
+    void OnStartDrillClicked();
+
+    UFUNCTION()
+    void OnQuitClicked();
+};
+
+UCLASS()
+class POYING_API APoyingTitleGameMode : public AGameModeBase
+{
+    GENERATED_BODY()
+
+public:
+    APoyingTitleGameMode();
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UPoyingTitleWidget> ActiveTitleWidget;
 };
 
 UCLASS()
@@ -39,11 +72,20 @@ public:
     void ToggleLanguage();
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Menu")
+    void CycleDifficulty();
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Menu")
     void QuitToDesktop();
 
 protected:
     virtual TSharedRef<SWidget> RebuildWidget() override;
     void BuildDefaultLayout();
+
+    UPROPERTY(Transient)
+    TObjectPtr<UButton> DifficultyButton;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UTextBlock> DifficultyButtonText;
 };
 
 UCLASS(Abstract)
@@ -56,7 +98,7 @@ public:
     void BP_PopulateResult(const FString& RankLetter, float ClearTimeSeconds, int32 Kills, int32 MaxCombo, int32 DamageTaken);
 };
 
-UCLASS(Abstract)
+UCLASS()
 class POYING_API UPoyingBoonSelectWidget : public UUserWidget
 {
     GENERATED_BODY()
@@ -73,4 +115,57 @@ public:
 
     UPROPERTY(BlueprintAssignable, Category = "Poying|Boon")
     FOnPoyingBoonSelected OnBoonSelected;
+
+protected:
+    virtual TSharedRef<SWidget> RebuildWidget() override;
+    void BuildDefaultLayout();
+    void RefreshChoiceCards();
+
+    UFUNCTION()
+    void OnChoice0Clicked();
+
+    UFUNCTION()
+    void OnChoice1Clicked();
+
+    UFUNCTION()
+    void OnChoice2Clicked();
+
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UPoyingBoonDataAsset>> CurrentChoices;
+
+    UPROPERTY(Transient)
+    TObjectPtr<USizeBox> ChoiceCard0;
+
+    UPROPERTY(Transient)
+    TObjectPtr<USizeBox> ChoiceCard1;
+
+    UPROPERTY(Transient)
+    TObjectPtr<USizeBox> ChoiceCard2;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UButton> ChoiceButton0;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UButton> ChoiceButton1;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UButton> ChoiceButton2;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UTextBlock> ChoiceTitle0;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UTextBlock> ChoiceTitle1;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UTextBlock> ChoiceTitle2;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UTextBlock> ChoiceDesc0;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UTextBlock> ChoiceDesc1;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UTextBlock> ChoiceDesc2;
 };

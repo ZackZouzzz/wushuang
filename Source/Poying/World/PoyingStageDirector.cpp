@@ -1,13 +1,18 @@
 #include "World/PoyingStageDirector.h"
 #include "AI/PoyingCrowdSubsystem.h"
+#include "Blueprint/UserWidget.h"
 #include "Characters/PoyingEnemyCharacter.h"
 #include "Characters/PoyingHeroCharacter.h"
+#include "Combat/PoyingBoonComponent.h"
 #include "Combat/PoyingCombatComponent.h"
 #include "Core/PoyingRankEvaluator.h"
+#include "Data/PoyingBoonDataAsset.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Platform/PoyingPlatformSubsystem.h"
+#include "UI/PoyingMenuWidgets.h"
 #include "World/PoyingCampGate.h"
 #include "World/PoyingDestructibleProp.h"
 #include "World/PoyingPoolSubsystem.h"
@@ -246,6 +251,7 @@ void APoyingStageDirector::HandleEnemyDefeated(APoyingEnemyCharacter* DefeatedEn
         SpawnStageUnits(2);
         SaveCheckpoint(2, Stage2SpawnPoint);
         OnStageChanged.Broadcast(2);
+        PresentBoonChoicesToHero();
     }
     else if (CurrentStage == 2 && DefeatedEnemy->GetEnemyKind() == EPoyingEnemyKind::Captain && !bBannerCaptured)
     {
@@ -256,6 +262,10 @@ void APoyingStageDirector::HandleEnemyDefeated(APoyingEnemyCharacter* DefeatedEn
         {
             InnerCampGate->SetGateOpen(true);
         }
+        if (UPoyingCrowdSubsystem* Crowd = GetWorld() ? GetWorld()->GetSubsystem<UPoyingCrowdSubsystem>() : nullptr)
+        {
+            Crowd->RoutAllRegularEnemies();
+        }
         if (UGameInstance* GI = GetGameInstance())
         {
             if (UPoyingPlatformSubsystem* Platform = GI->GetSubsystem<UPoyingPlatformSubsystem>())
@@ -264,10 +274,15 @@ void APoyingStageDirector::HandleEnemyDefeated(APoyingEnemyCharacter* DefeatedEn
             }
         }
         OnBannerCaptured.Broadcast();
+        PresentBoonChoicesToHero();
     }
     else if (CurrentStage == 3 && DefeatedEnemy->GetEnemyKind() == EPoyingEnemyKind::General)
     {
         bVictory = true;
+        if (UPoyingCrowdSubsystem* Crowd = GetWorld() ? GetWorld()->GetSubsystem<UPoyingCrowdSubsystem>() : nullptr)
+        {
+            Crowd->RoutAllRegularEnemies();
+        }
         const int32 Grade = camp::evaluateRankGrade({camp::GameMode::Campaign, CampaignElapsedTime, TotalDamageTaken, BestCombo});
         const FString Letter = FString::Printf(TEXT("%c"), camp::rankGradeLetter(Grade));
         LastRankLetter = Letter;
@@ -396,4 +411,98 @@ int32 APoyingStageDirector::CountLivingEnemiesInStage(int32 StageTag) const
         }
     }
     return Living;
+}
+
+void APoyingStageDirector::PresentBoonChoicesToHero()
+{
+    if (BoonPool.Num() <= 0)
+    {
+        return;
+    }
+
+    APoyingHeroCharacter* Hero = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0));
+    if (!Hero)
+    {
+        return;
+    }
+
+    UPoyingBoonComponent* BoonComp = Hero->FindComponentByClass<UPoyingBoonComponent>();
+    if (!BoonComp)
+    {
+        return;
+    }
+
+    TArray<UPoyingBoonDataAsset*> RawPool;
+    RawPool.Reserve(BoonPool.Num());
+    for (const TObjectPtr<UPoyingBoonDataAsset>& Boon : BoonPool)
+    {
+        if (Boon)
+        {
+            RawPool.Add(Boon.Get());
+        }
+    }
+
+    const TArray<UPoyingBoonDataAsset*> Choices = BoonComp->RollThreeChoices(RawPool);
+    if (Choices.Num() == 0)
+    {
+        return;
+    }
+
+    APlayerController* PC = Cast<APlayerController>(Hero->GetController());
+    if (!PC)
+    {
+        PC = UGameplayStatics::GetPlayerController(this, 0);
+    }
+    if (!PC)
+    {
+        return;
+    }
+
+    UClass* WidgetClass = BoonSelectWidgetClass ? BoonSelectWidgetClass.Get() : UPoyingBoonSelectWidget::StaticClass();
+    if (!WidgetClass || WidgetClass->HasAnyClassFlags(CLASS_Abstract))
+    {
+        return;
+    }
+
+    UPoyingBoonSelectWidget* BoonWidget = CreateWidget<UPoyingBoonSelectWidget>(PC, WidgetClass);
+    if (!BoonWidget)
+    {
+        return;
+    }
+
+    ActiveBoonWidget = BoonWidget;
+    BoonWidget->OnBoonSelected.AddDynamic(this, &APoyingStageDirector::HandleBoonChosen);
+    BoonWidget->AddToViewport(110);
+    BoonWidget->PresentChoices(Choices);
+
+    UGameplayStatics::SetGamePaused(this, true);
+    PC->SetShowMouseCursor(true);
+    FInputModeUIOnly InputMode;
+    InputMode.SetWidgetToFocus(BoonWidget->TakeWidget());
+    InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+    PC->SetInputMode(InputMode);
+}
+
+void APoyingStageDirector::HandleBoonChosen(UPoyingBoonDataAsset* ChosenBoon)
+{
+    if (ChosenBoon)
+    {
+        if (APoyingHeroCharacter* Hero = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
+        {
+            if (UPoyingBoonComponent* BoonComp = Hero->FindComponentByClass<UPoyingBoonComponent>())
+            {
+                BoonComp->AddBoon(ChosenBoon);
+            }
+        }
+    }
+
+    ActiveBoonWidget.Reset();
+    UGameplayStatics::SetGamePaused(this, false);
+
+    if (APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0))
+    {
+        PC->SetShowMouseCursor(false);
+        const FInputModeGameOnly InputMode;
+        PC->SetInputMode(InputMode);
+    }
 }

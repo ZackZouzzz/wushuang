@@ -7,6 +7,8 @@
 class APoyingCampGate;
 class APoyingDestructibleProp;
 class APoyingEnemyCharacter;
+class UPoyingBoonDataAsset;
+class UPoyingBoonSelectWidget;
 
 USTRUCT(BlueprintType)
 struct FPoyingCheckpointData
@@ -97,6 +99,10 @@ protected:
     UFUNCTION()
     void HandleEnemyDefeated(APoyingEnemyCharacter* DefeatedEnemy);
 
+    UFUNCTION()
+    void HandleBoonChosen(UPoyingBoonDataAsset* ChosenBoon);
+
+    void PresentBoonChoicesToHero();
     void SaveCheckpoint(int32 StageIdx, const FVector& SpawnLoc);
     int32 CountLivingEnemiesInStage(int32 StageTag) const;
     APoyingEnemyCharacter* SpawnStageEnemy(TSubclassOf<APoyingEnemyCharacter> EnemyClass, const FVector& Location, const FRotator& Rotation, int32 StageTag);
@@ -125,6 +131,12 @@ protected:
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Spawning")
     TSubclassOf<APoyingDestructibleProp> SupplyCrateWineClass;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Boons")
+    TArray<TObjectPtr<UPoyingBoonDataAsset>> BoonPool;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Boons")
+    TSubclassOf<UPoyingBoonSelectWidget> BoonSelectWidgetClass;
 
     UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Poying|Stage")
     TObjectPtr<APoyingCampGate> OuterCampGate;
@@ -162,6 +174,7 @@ protected:
 private:
     TMap<TWeakObjectPtr<APoyingEnemyCharacter>, int32> TrackedEnemyStages;
     TArray<TWeakObjectPtr<AActor>> SpawnedStageActors;
+    TWeakObjectPtr<UPoyingBoonSelectWidget> ActiveBoonWidget;
 
     FString LastRankLetter = TEXT("-");
     bool bBannerCaptured = false;

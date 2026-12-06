@@ -1,11 +1,12 @@
 #include "AI/PoyingCrowdSubsystem.h"
 #include "Characters/PoyingEnemyCharacter.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/Controller.h"
 
 void UPoyingCrowdSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
-    MaxActiveAttackers = camp::crowd::kMaxActiveAttackers;
+    SetDifficultyTier(EPoyingDifficultyTier::Normal);
 }
 
 void UPoyingCrowdSubsystem::Deinitialize()
@@ -146,6 +147,9 @@ FVector UPoyingCrowdSubsystem::ComputeOrbitMoveTarget(const APoyingEnemyCharacte
 
 void UPoyingCrowdSubsystem::UpdateCrowdPerformanceBudgets(const FVector& HeroLocation)
 {
+    constexpr double NearRadiusSq = 1500.0 * 1500.0;
+    constexpr double MidRadiusSq = 4000.0 * 4000.0;
+
     for (const TWeakObjectPtr<APoyingEnemyCharacter>& Ptr : RegisteredEnemies)
     {
         APoyingEnemyCharacter* Enemy = Ptr.Get();
@@ -153,30 +157,134 @@ void UPoyingCrowdSubsystem::UpdateCrowdPerformanceBudgets(const FVector& HeroLoc
         {
             continue;
         }
-        USkeletalMeshComponent* SkelMesh = Enemy->GetMesh();
-        if (!SkelMesh)
-        {
-            continue;
-        }
 
-        const float DistSq = FVector::DistSquared2D(HeroLocation, Enemy->GetActorLocation());
+        AController* AIController = Enemy->GetController();
+        USkeletalMeshComponent* SkelMesh = Enemy->GetMesh();
+
+        const double DistSq = FVector::DistSquared2D(HeroLocation, Enemy->GetActorLocation());
         const bool bIsBoss = (Enemy->GetEnemyKind() == EPoyingEnemyKind::General || Enemy->GetEnemyKind() == EPoyingEnemyKind::Captain);
 
-        if (bIsBoss || DistSq <= FMath::Square(1000.f))
+        if (bIsBoss || DistSq <= NearRadiusSq)
         {
-            SkelMesh->SetComponentTickInterval(0.f);
-            SkelMesh->SetCastShadow(true);
+            if (AIController)
+            {
+                AIController->SetActorTickInterval(0.f);
+            }
+            Enemy->SetActorTickInterval(0.f);
+            if (SkelMesh)
+            {
+                SkelMesh->SetComponentTickInterval(0.f);
+                SkelMesh->SetCastShadow(true);
+            }
         }
-        else if (DistSq <= FMath::Square(1200.f))
+        else if (DistSq <= MidRadiusSq)
         {
-            SkelMesh->SetComponentTickInterval(0.033f); // 30 Hz skeletal tick beyond 10m
-            SkelMesh->SetCastShadow(true);
+            if (AIController)
+            {
+                AIController->SetActorTickInterval(0.066f); // 15 Hz AI tick (15m~40m)
+            }
+            Enemy->SetActorTickInterval(0.05f); // 20 Hz actor tick
+            if (SkelMesh)
+            {
+                SkelMesh->SetComponentTickInterval(0.05f);
+                SkelMesh->SetCastShadow(false);
+            }
         }
         else
         {
-            SkelMesh->SetComponentTickInterval(0.05f);  // 20 Hz skeletal tick + no dynamic shadow beyond 12m
-            SkelMesh->SetCastShadow(false);
+            if (AIController)
+            {
+                AIController->SetActorTickInterval(0.25f); // 4 Hz AI tick (>40m)
+            }
+            Enemy->SetActorTickInterval(0.15f);
+            if (SkelMesh)
+            {
+                SkelMesh->SetComponentTickInterval(0.15f);
+                SkelMesh->SetCastShadow(false);
+            }
         }
+    }
+}
+
+void UPoyingCrowdSubsystem::RoutAllRegularEnemies()
+{
+    PruneInvalidEntries();
+    for (const TWeakObjectPtr<APoyingEnemyCharacter>& Ptr : RegisteredEnemies)
+    {
+        if (APoyingEnemyCharacter* Enemy = Ptr.Get())
+        {
+            if (Enemy->IsAlive())
+            {
+                Enemy->TriggerMoraleRout();
+            }
+        }
+    }
+}
+
+void UPoyingCrowdSubsystem::SetDifficultyTier(EPoyingDifficultyTier NewTier)
+{
+    DifficultyTier = NewTier;
+    switch (DifficultyTier)
+    {
+    case EPoyingDifficultyTier::Easy:
+        MaxActiveAttackers = 2;
+        break;
+    case EPoyingDifficultyTier::Normal:
+        MaxActiveAttackers = 3;
+        break;
+    case EPoyingDifficultyTier::Hard:
+        MaxActiveAttackers = 5;
+        break;
+    case EPoyingDifficultyTier::Shura:
+        MaxActiveAttackers = 8;
+        break;
+    default:
+        DifficultyTier = EPoyingDifficultyTier::Normal;
+        MaxActiveAttackers = 3;
+        break;
+    }
+}
+
+EPoyingDifficultyTier UPoyingCrowdSubsystem::CycleDifficultyTier()
+{
+    switch (DifficultyTier)
+    {
+    case EPoyingDifficultyTier::Easy:
+        SetDifficultyTier(EPoyingDifficultyTier::Normal);
+        break;
+    case EPoyingDifficultyTier::Normal:
+        SetDifficultyTier(EPoyingDifficultyTier::Hard);
+        break;
+    case EPoyingDifficultyTier::Hard:
+        SetDifficultyTier(EPoyingDifficultyTier::Shura);
+        break;
+    case EPoyingDifficultyTier::Shura:
+    default:
+        SetDifficultyTier(EPoyingDifficultyTier::Easy);
+        break;
+    }
+    return DifficultyTier;
+}
+
+EPoyingDifficultyTier UPoyingCrowdSubsystem::GetDifficultyTier() const
+{
+    return DifficultyTier;
+}
+
+FText UPoyingCrowdSubsystem::GetDifficultyDisplayText() const
+{
+    switch (DifficultyTier)
+    {
+    case EPoyingDifficultyTier::Easy:
+        return NSLOCTEXT("PoyingCrowd", "DifficultyEasy", "难度：简单（2 并发）");
+    case EPoyingDifficultyTier::Normal:
+        return NSLOCTEXT("PoyingCrowd", "DifficultyNormal", "难度：普通（3 并发）");
+    case EPoyingDifficultyTier::Hard:
+        return NSLOCTEXT("PoyingCrowd", "DifficultyHard", "难度：困难（5 并发）");
+    case EPoyingDifficultyTier::Shura:
+        return NSLOCTEXT("PoyingCrowd", "DifficultyShura", "难度：修罗（8 并发）");
+    default:
+        return NSLOCTEXT("PoyingCrowd", "DifficultyNormal", "难度：普通（3 并发）");
     }
 }
 

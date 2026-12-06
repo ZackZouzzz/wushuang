@@ -28,7 +28,10 @@ public:
     void UpdateCombo(int32 ComboCount);
 
     UFUNCTION(BlueprintCallable, Category = "Poying|HUD")
-    void UpdateBossBar(bool bVisible, const FText& BossName, float HealthPercent);
+    void UpdateKOCount(int32 TotalKO);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|HUD")
+    void UpdateBossBar(bool bVisible, const FText& BossName, float HealthPercent, float PoisePercent = 1.f);
 
     UFUNCTION(BlueprintCallable, Category = "Poying|HUD")
     void UpdateStageObjective(const FText& ObjectiveText);
@@ -72,7 +75,13 @@ protected:
     TObjectPtr<UProgressBar> BossHealthBar;
 
     UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UProgressBar> BossPoiseBar;
+
+    UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UTextBlock> BossNameText;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UTextBlock> KOCounterText;
 
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UTextBlock> ComboText;
@@ -114,5 +123,6 @@ private:
     float DirectorScanAccumulator = 0.25f;
     bool bVitalsInitialized = false;
     bool bVictoryBannerShown = false;
+    int32 LastDisplayedKO = -1;
     FString CachedVictoryRankLetter;
 };
