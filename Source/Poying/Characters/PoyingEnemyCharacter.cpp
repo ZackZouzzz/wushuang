@@ -14,9 +14,61 @@
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "World/PoyingBattlePickup.h"
 #include "World/PoyingDestructibleProp.h"
 #include "World/PoyingPoolSubsystem.h"
 #include "World/PoyingProjectile.h"
+
+namespace
+{
+void TrySpawnDeathLoot(APoyingEnemyCharacter* Enemy)
+{
+    if (!Enemy)
+    {
+        return;
+    }
+    UWorld* World = Enemy->GetWorld();
+    if (!World)
+    {
+        return;
+    }
+
+    const EPoyingEnemyKind Kind = Enemy->GetEnemyKind();
+    bool bShouldSpawn = false;
+    EPoyingPickupType PickupType = EPoyingPickupType::MeatBun;
+
+    switch (Kind)
+    {
+    case EPoyingEnemyKind::General:
+        bShouldSpawn = true;
+        PickupType = EPoyingPickupType::ValorJade;
+        break;
+    case EPoyingEnemyKind::Captain:
+    case EPoyingEnemyKind::Shield:
+        if (FMath::FRand() < 0.65f)
+        {
+            bShouldSpawn = true;
+            PickupType = (FMath::FRand() < 0.50f) ? EPoyingPickupType::WarWine : EPoyingPickupType::ValorJade;
+        }
+        break;
+    case EPoyingEnemyKind::Infantry:
+    case EPoyingEnemyKind::Archer:
+    default:
+        if (FMath::FRand() < 0.12f)
+        {
+            bShouldSpawn = true;
+            PickupType = (FMath::FRand() < 0.60f) ? EPoyingPickupType::MeatBun : EPoyingPickupType::WarWine;
+        }
+        break;
+    }
+
+    if (bShouldSpawn)
+    {
+        const FVector SpawnLoc = Enemy->GetActorLocation() + FVector(0.f, 0.f, -35.f);
+        APoyingBattlePickup::SpawnPickup(World, SpawnLoc, PickupType);
+    }
+}
+}
 
 APoyingEnemyCharacter::APoyingEnemyCharacter()
 {
@@ -454,20 +506,118 @@ void APoyingEnemyCharacter::Tick(float DeltaSeconds)
         }
     }
 
-    if (!IsAlive() || IsStunned())
+    if (BossJumpSlamCooldownRemaining > 0.f)
+    {
+        BossJumpSlamCooldownRemaining = FMath::Max(0.f, BossJumpSlamCooldownRemaining - DeltaSeconds);
+    }
+
+    if (!IsAlive() || IsStunned() || IsKnockedDown())
     {
         bBossChargingWindup = false;
         BossChargeWindupRemaining = 0.f;
         BossChargeActiveRemaining = 0.f;
+        bBossJumpSlamActive = false;
+        BossJumpSlamWindupTimer = 0.f;
+    }
+    else if (bBossJumpSlamActive)
+    {
+        BossJumpSlamWindupTimer -= DeltaSeconds;
+        if (UWorld* World = GetWorld())
+        {
+            const float Progress = 1.f - FMath::Clamp(BossJumpSlamWindupTimer / 0.65f, 0.f, 1.f);
+            const float Pulse = 0.5f + 0.5f * FMath::Sin(static_cast<float>(World->GetTimeSeconds()) * 24.f);
+            const FColor OuterRingColor(235, static_cast<uint8>(FMath::Lerp(58.f, 148.f, Pulse)), 38);
+            const FColor InnerGoldColor(245, 200, 72);
+
+            // Sleek pulsing crimson-gold double ground warning ring around Boss's target impact point (290cm)
+            DrawDebugCircle(
+                World,
+                BossJumpSlamTargetLoc,
+                290.f,
+                36,
+                OuterRingColor,
+                false,
+                -1.f,
+                0,
+                2.0f,
+                FVector(1.f, 0.f, 0.f),
+                FVector(0.f, 1.f, 0.f),
+                false);
+            DrawDebugCircle(
+                World,
+                BossJumpSlamTargetLoc + FVector(0.f, 0.f, 4.f),
+                FMath::Lerp(80.f, 290.f, Progress),
+                32,
+                InnerGoldColor,
+                false,
+                -1.f,
+                0,
+                1.2f,
+                FVector(1.f, 0.f, 0.f),
+                FVector(0.f, 1.f, 0.f),
+                false);
+        }
+
+        if (BossJumpSlamWindupTimer <= 0.f)
+        {
+            bBossJumpSlamActive = false;
+            BossJumpSlamWindupTimer = 0.f;
+
+            if (UWorld* World = GetWorld())
+            {
+                const FVector MyLoc = GetActorLocation();
+                const FVector ImpactGround(MyLoc.X, MyLoc.Y, MyLoc.Z - 75.f);
+                const FColor CrimsonColor(255, 36, 28);
+                const FColor GoldColor(255, 215, 45);
+
+                // Dramatic 360-degree crimson-gold shockwave ring (radius 310cm)
+                DrawDebugCircle(World, ImpactGround, 310.f, 36, CrimsonColor, false, 0.45f, 0, 6.5f, FVector(1.f, 0.f, 0.f), FVector(0.f, 1.f, 0.f), false);
+                DrawDebugCircle(World, ImpactGround + FVector(0.f, 0.f, 8.f), 220.f, 32, GoldColor, false, 0.38f, 0, 4.5f, FVector(1.f, 0.f, 0.f), FVector(0.f, 1.f, 0.f), false);
+                constexpr int32 ShockRayCount = 12;
+                for (int32 RayIdx = 0; RayIdx < ShockRayCount; ++RayIdx)
+                {
+                    const float AngleRad = (static_cast<float>(RayIdx) / static_cast<float>(ShockRayCount)) * TWO_PI;
+                    const FVector RayDir(FMath::Cos(AngleRad), FMath::Sin(AngleRad), 0.f);
+                    const FColor& RayCol = (RayIdx % 2 == 0) ? CrimsonColor : GoldColor;
+                    DrawDebugLine(World, ImpactGround + RayDir * 60.f, ImpactGround + RayDir * 310.f + FVector(0.f, 0.f, 22.f), RayCol, false, 0.36f, 0, 4.0f);
+                }
+
+                if (APoyingHeroCharacter* Hero = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
+                {
+                    if (Hero->IsAlive() && FVector::Dist2D(MyLoc, Hero->GetActorLocation()) <= 310.f)
+                    {
+                        Hero->ReceiveEnemyHit(2, MyLoc);
+                    }
+                }
+
+                for (TActorIterator<APoyingDestructibleProp> It(World); It; ++It)
+                {
+                    APoyingDestructibleProp* Prop = *It;
+                    if (Prop && Prop->IsIntact() && FVector::Dist2D(MyLoc, Prop->GetActorLocation()) <= 310.f)
+                    {
+                        Prop->TriggerDestroy(this);
+                    }
+                }
+            }
+
+            SetVulnerableWindow(1.20f);
+        }
     }
     else if (bBossChargingWindup)
     {
         BossChargeWindupRemaining -= DeltaSeconds;
         if (UWorld* World = GetWorld())
         {
-            const FVector LineStart = GetActorLocation() + FVector(0.f, 0.f, 40.f);
+            const FVector MyLoc = GetActorLocation();
+            const FVector GroundCenter(MyLoc.X, MyLoc.Y, MyLoc.Z - 75.f);
+            const FVector LineStart = MyLoc + FVector(0.f, 0.f, 40.f);
             const FVector LineEnd = LineStart + BossChargeDir * 800.f;
-            DrawDebugLine(World, LineStart, LineEnd, FColor(255, 20, 20), false, -1.f, 0, 6.0f);
+            const FColor OuterCrimsonGold(235, 85, 45);
+            const FColor InnerGold(245, 200, 72);
+
+            DrawDebugLine(World, LineStart, LineEnd, OuterCrimsonGold, false, -1.f, 0, 2.0f);
+            DrawDebugCircle(World, GroundCenter, 135.f, 32, OuterCrimsonGold, false, -1.f, 0, 2.0f, FVector(1.f, 0.f, 0.f), FVector(0.f, 1.f, 0.f), false);
+            DrawDebugCircle(World, GroundCenter + FVector(0.f, 0.f, 3.f), 108.f, 28, InnerGold, false, -1.f, 0, 1.2f, FVector(1.f, 0.f, 0.f), FVector(0.f, 1.f, 0.f), false);
         }
         if (BossChargeWindupRemaining <= 0.f)
         {
@@ -513,6 +663,21 @@ void APoyingEnemyCharacter::Tick(float DeltaSeconds)
             SetVulnerableWindow(1.25f);
         }
     }
+    else if (GetEnemyKind() == EPoyingEnemyKind::General
+        && GetHealthRatio() <= 0.60f
+        && BossJumpSlamCooldownRemaining <= 0.f
+        && !bAttackTelegraphActive
+        && !IsVulnerable())
+    {
+        if (APoyingHeroCharacter* Hero = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
+        {
+            const FVector HeroLoc = Hero->GetActorLocation();
+            if (Hero->IsAlive() && FVector::Dist2D(GetActorLocation(), HeroLoc) <= 650.f)
+            {
+                StartBossJumpSlam(HeroLoc);
+            }
+        }
+    }
 
     if (IsAlive())
     {
@@ -532,7 +697,7 @@ void APoyingEnemyCharacter::Tick(float DeltaSeconds)
                         {
                             const FVector Start = Loc + FVector(0.f, 0.f, 60.f);
                             const FVector End = Hero->GetActorLocation() + FVector(0.f, 0.f, 60.f);
-                            DrawDebugLine(World, Start, End, FColor(235, 28, 36), false, -1.f, 0, 3.0f);
+                            DrawDebugLine(World, Start, End, FColor(235, 175, 70), false, -1.f, 0, 1.4f);
                         }
                     }
                 }
@@ -543,12 +708,25 @@ void APoyingEnemyCharacter::Tick(float DeltaSeconds)
                         World,
                         GroundCenter,
                         HitRangeCm,
-                        24,
-                        FColor(245, 32, 32),
+                        32,
+                        FColor(230, 82, 46),
                         false,
                         -1.f,
                         0,
-                        3.5f,
+                        2.0f,
+                        FVector(1.f, 0.f, 0.f),
+                        FVector(0.f, 1.f, 0.f),
+                        false);
+                    DrawDebugCircle(
+                        World,
+                        GroundCenter + FVector(0.f, 0.f, 3.f),
+                        HitRangeCm * 0.88f,
+                        28,
+                        FColor(245, 198, 72),
+                        false,
+                        -1.f,
+                        0,
+                        1.2f,
                         FVector(1.f, 0.f, 0.f),
                         FVector(0.f, 1.f, 0.f),
                         false);
@@ -628,6 +806,16 @@ void APoyingEnemyCharacter::StartBossChargeRush(const FVector& TargetLocation)
         return;
     }
 
+    if (GetEnemyKind() == EPoyingEnemyKind::General
+        && GetHealthRatio() <= 0.60f
+        && bBossNextPhase2SpecialIsJumpSlam
+        && BossJumpSlamCooldownRemaining <= 0.f
+        && FVector::Dist2D(GetActorLocation(), TargetLocation) <= 650.f)
+    {
+        StartBossJumpSlam(TargetLocation);
+        return;
+    }
+
     bAttackTelegraphActive = false;
     FallbackTelegraphRemaining = 0.f;
 
@@ -643,6 +831,52 @@ void APoyingEnemyCharacter::StartBossChargeRush(const FVector& TargetLocation)
     BossChargeWindupRemaining = 0.85f;
     BossChargeActiveRemaining = 0.f;
     bBossChargeHitHero = false;
+    bBossNextPhase2SpecialIsJumpSlam = true;
+}
+
+void APoyingEnemyCharacter::StartBossJumpSlam(const FVector& TargetLocation)
+{
+    if (!IsAlive() || IsStunned() || IsKnockedDown() || IsBossCharging())
+    {
+        return;
+    }
+
+    bAttackTelegraphActive = false;
+    FallbackTelegraphRemaining = 0.f;
+
+    const FVector StartLoc = GetActorLocation();
+    FVector DirToHero = (TargetLocation - StartLoc).GetSafeNormal2D();
+    if (DirToHero.IsNearlyZero())
+    {
+        DirToHero = GetActorForwardVector().GetSafeNormal2D();
+    }
+    SetActorRotation(FRotator(0.f, DirToHero.Rotation().Yaw, 0.f));
+
+    const float LeapAdvanceCm = FMath::Min(185.f, FVector::Dist2D(StartLoc, TargetLocation));
+    BossJumpSlamTargetLoc = FVector(
+        StartLoc.X + DirToHero.X * LeapAdvanceCm,
+        StartLoc.Y + DirToHero.Y * LeapAdvanceCm,
+        StartLoc.Z - 75.f);
+
+    if (USkeletalMeshComponent* SkelMesh = GetMesh())
+    {
+        if (SkelMesh->GetSkeletalMeshAsset() != nullptr && SkelMesh->GetAnimationMode() == EAnimationMode::AnimationSingleNode && AttackAnim)
+        {
+            SkelMesh->PlayAnimation(AttackAnim, false);
+            ActiveEnemyAnim = AttackAnim;
+        }
+        else if (EnemyData && EnemyData->PrimaryAttackMontage)
+        {
+            PlayMontageSafe(EnemyData->PrimaryAttackMontage);
+        }
+    }
+
+    LaunchCharacter(DirToHero * 280.f + FVector(0.f, 0.f, 380.f), true, true);
+
+    bBossJumpSlamActive = true;
+    BossJumpSlamWindupTimer = 0.65f;
+    BossJumpSlamCooldownRemaining = BossJumpSlamCooldown;
+    bBossNextPhase2SpecialIsJumpSlam = false;
 }
 
 void APoyingEnemyCharacter::ExecuteTelegraphedAttack()
@@ -771,6 +1005,8 @@ FPoyingHitResult APoyingEnemyCharacter::ReceiveBladeHit(const FPoyingHitRequest&
         bBossChargingWindup = false;
         BossChargeWindupRemaining = 0.f;
         BossChargeActiveRemaining = 0.f;
+        bBossJumpSlamActive = false;
+        BossJumpSlamWindupTimer = 0.f;
         if (UWorld* World = GetWorld())
         {
             DrawDebugString(World, GetActorLocation() + FVector(0.f, 0.f, 155.f), TEXT("破韧!"), nullptr, FColor(255, 215, 0), 1.1f, true, 1.8f);
@@ -828,6 +1064,7 @@ FPoyingHitResult APoyingEnemyCharacter::ReceiveBladeHit(const FPoyingHitRequest&
         {
             Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         }
+        TrySpawnDeathLoot(this);
         OnEnemyDefeated.Broadcast(this);
     }
 
@@ -846,6 +1083,8 @@ void APoyingEnemyCharacter::ApplyParryStagger(const FVector& PushDirection, floa
     bBossChargingWindup = false;
     BossChargeWindupRemaining = 0.f;
     BossChargeActiveRemaining = 0.f;
+    bBossJumpSlamActive = false;
+    BossJumpSlamWindupTimer = 0.f;
     if (bHasAttackPoise)
     {
         VulnerableRemaining = FMath::Max(VulnerableRemaining, 1.25f);
@@ -897,6 +1136,8 @@ void APoyingEnemyCharacter::ReceiveExecutionFinisher(AActor* Attacker, int32 Exe
     bBossChargingWindup = false;
     BossChargeWindupRemaining = 0.f;
     BossChargeActiveRemaining = 0.f;
+    bBossJumpSlamActive = false;
+    BossJumpSlamWindupTimer = 0.f;
     TimeSinceLastHit = 0.f;
 
     UWorld* World = GetWorld();
@@ -976,6 +1217,7 @@ void APoyingEnemyCharacter::ReceiveExecutionFinisher(AActor* Attacker, int32 Exe
         {
             Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         }
+        TrySpawnDeathLoot(this);
         OnEnemyDefeated.Broadcast(this);
     }
 }

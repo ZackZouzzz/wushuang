@@ -18,7 +18,39 @@
 #include "UI/PoyingMenuWidgets.h"
 #include "World/PoyingCampGate.h"
 #include "World/PoyingDestructibleProp.h"
+#include "World/PoyingPickupActor.h"
 #include "World/PoyingPoolSubsystem.h"
+
+namespace
+{
+    void SpawnMilestoneSupplyPair(UWorld* World, const FVector& AnchorLocation, TArray<TWeakObjectPtr<AActor>>& OutTrackedActors)
+    {
+        if (!World)
+        {
+            return;
+        }
+
+        FActorSpawnParameters SpawnParams;
+        SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+
+        const FVector BunLocation(AnchorLocation.X - 140.f, AnchorLocation.Y, 55.f);
+        const FVector WineLocation(AnchorLocation.X + 140.f, AnchorLocation.Y, 55.f);
+
+        if (APoyingPickupActor* BunPickup = World->SpawnActor<APoyingPickupActor>(
+            APoyingPickupActor::StaticClass(), BunLocation, FRotator::ZeroRotator, SpawnParams))
+        {
+            BunPickup->InitPickupType(EPoyingPickupType::MeatBun);
+            OutTrackedActors.Add(BunPickup);
+        }
+
+        if (APoyingPickupActor* WinePickup = World->SpawnActor<APoyingPickupActor>(
+            APoyingPickupActor::StaticClass(), WineLocation, FRotator::ZeroRotator, SpawnParams))
+        {
+            WinePickup->InitPickupType(EPoyingPickupType::WarWine);
+            OutTrackedActors.Add(WinePickup);
+        }
+    }
+}
 
 APoyingStageDirector::APoyingStageDirector()
 {
@@ -285,8 +317,29 @@ void APoyingStageDirector::HandleEnemyDefeated(APoyingEnemyCharacter* DefeatedEn
         ReinforceWavesLeft = 2;
         ReinforceTimer = 8.5f;
         SpawnStageUnits(2);
+        {
+            FVector SupplyAnchor = Stage2SpawnPoint;
+            if (OuterCampGate)
+            {
+                SupplyAnchor = OuterCampGate->GetActorLocation();
+            }
+            else if (const APoyingHeroCharacter* HeroForDrop = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
+            {
+                SupplyAnchor = HeroForDrop->GetActorLocation();
+            }
+            SpawnMilestoneSupplyPair(GetWorld(), SupplyAnchor, SpawnedStageActors);
+        }
         SaveCheckpoint(2, Stage2SpawnPoint);
         OnStageChanged.Broadcast(2);
+        UE_LOG(LogTemp, Log, TEXT("外营已破！直取中军营旗！"));
+        if (GEngine)
+        {
+            GEngine->AddOnScreenDebugMessage(
+                -1,
+                4.5f,
+                FColor(255, 220, 90),
+                TEXT("外营已破！直取中军营旗！"));
+        }
         PresentBoonChoicesToHero();
     }
     else if (CurrentStage == 2 && DefeatedEnemy->GetEnemyKind() == EPoyingEnemyKind::Captain && !bBannerCaptured)
@@ -303,6 +356,18 @@ void APoyingStageDirector::HandleEnemyDefeated(APoyingEnemyCharacter* DefeatedEn
         if (InnerCampGate)
         {
             InnerCampGate->SetGateOpen(true);
+        }
+        {
+            FVector BannerSupplyAnchor = Stage3SpawnPoint;
+            if (InnerCampGate)
+            {
+                BannerSupplyAnchor = InnerCampGate->GetActorLocation() + FVector(0.f, -150.f, 0.f);
+            }
+            else if (const APoyingHeroCharacter* HeroForDrop = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
+            {
+                BannerSupplyAnchor = HeroForDrop->GetActorLocation();
+            }
+            SpawnMilestoneSupplyPair(GetWorld(), BannerSupplyAnchor, SpawnedStageActors);
         }
         if (UPoyingCrowdSubsystem* Crowd = GetWorld() ? GetWorld()->GetSubsystem<UPoyingCrowdSubsystem>() : nullptr)
         {
@@ -364,6 +429,15 @@ void APoyingStageDirector::EnterStage3Arena()
     SpawnStageUnits(3);
     SaveCheckpoint(3, Stage3SpawnPoint);
     OnStageChanged.Broadcast(3);
+    UE_LOG(LogTemp, Log, TEXT("中军守将亲临阵前！决一死战！"));
+    if (GEngine)
+    {
+        GEngine->AddOnScreenDebugMessage(
+            -1,
+            5.0f,
+            FColor(255, 85, 65),
+            TEXT("中军守将亲临阵前！决一死战！"));
+    }
 }
 
 void APoyingStageDirector::RetryCurrentStage()

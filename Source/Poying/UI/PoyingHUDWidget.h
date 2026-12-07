@@ -12,6 +12,7 @@ class UBorder;
 class UPoyingMinimapWidget;
 class UProgressBar;
 class UTextBlock;
+class UVerticalBox;
 
 UCLASS()
 class POYING_API UPoyingHUDWidget : public UUserWidget
@@ -42,6 +43,9 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "Poying|HUD")
     void ShowCallout(EPoyingCalloutType CalloutType, float DurationSeconds);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|HUD")
+    void PushBattleFeedMessage(const FString& Message, FLinearColor Color = FLinearColor(1.0f, 0.92f, 0.72f, 1.0f));
 
     UFUNCTION(BlueprintImplementableEvent, Category = "Poying|HUD")
     void BP_OnCalloutShown(EPoyingCalloutType CalloutType, const FText& DisplayText, float DurationSeconds);
@@ -94,7 +98,16 @@ protected:
     TObjectPtr<UTextBlock> KOCounterText;
 
     UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UTextBlock> ComboRankText;
+
+    UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UTextBlock> ComboText;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UBorder> BattleFeedBackdrop;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UVerticalBox> BattleFeedBox;
 
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UTextBlock> CalloutText;
@@ -112,6 +125,9 @@ protected:
     TObjectPtr<UTextBlock> WeaponStyleText;
 
     UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UTextBlock> ActiveBuffsText;
+
+    UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UTextBlock> ControlHintsText;
 
     UPROPERTY(meta = (BindWidgetOptional))
@@ -127,6 +143,22 @@ protected:
     TObjectPtr<UTextBlock> VictoryHintText;
 
 private:
+    struct FBattleFeedEntry
+    {
+        FString Message;
+        FLinearColor Color = FLinearColor(1.0f, 0.92f, 0.72f, 1.0f);
+        float RemainingSeconds = 5.5f;
+    };
+
+    void PushBattleFeedMessageThrottled(const FString& Message, const FLinearColor& Color, float ThrottleSeconds = 1.5f);
+    void RefreshBattleFeedDisplay();
+
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UTextBlock>> BattleFeedLines;
+
+    TArray<FBattleFeedEntry> ActiveBattleFeedEntries;
+    TMap<FString, float> BattleFeedLastPushedTime;
+
     TWeakObjectPtr<APoyingHeroCharacter> BoundHero;
     TWeakObjectPtr<UPoyingCombatComponent> BoundCombat;
     TWeakObjectPtr<APoyingStageDirector> CachedStageDirector;
@@ -138,8 +170,18 @@ private:
     float DisplayedMoraleRatio = 0.5f;
     float BossScanAccumulator = 0.15f;
     float DirectorScanAccumulator = 0.25f;
+    float ComboRankBounceTimer = 0.f;
+    float BattleFeedClock = 0.f;
     bool bVitalsInitialized = false;
+    bool bActiveBuffsInitialized = false;
     bool bVictoryBannerShown = false;
+    bool bObservedBannerCaptured = false;
+    bool bWasMusouActive = false;
     int32 LastDisplayedKO = -1;
+    int32 LastKOMilestone = 0;
+    int32 LastComboCount = 0;
+    int32 LastComboRankTier = 0;
+    int32 LastObservedStage = INDEX_NONE;
     FString CachedVictoryRankLetter;
+    FString LastActiveBuffsString;
 };

@@ -105,6 +105,9 @@ public:
     bool IsDashAttackActive() const { return bDashAttackActive; }
 
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsRiposteReady() const { return RiposteBuffTimer > 0.f; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
     float GetMoveElapsedSeconds() const { return MoveElapsedSeconds; }
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
@@ -186,6 +189,7 @@ private:
     float ComboTimerRemaining = 0.f;
     float JustDodgeSurgeTimer = 0.f;
     float JustDodgeSlowMoTimer = 0.f;
+    float RiposteBuffTimer = 0.f;
     float DashAttackWindowTimer = 0.f;
     float KillCamRemainingRealSeconds = 0.f;
     float BaseCameraFov = 75.f;
@@ -199,6 +203,7 @@ private:
     bool bSteeringWindowOpen = false;
     bool bSurgeActive = false;
     bool bDashAttackActive = false;
+    bool bRiposteConsumedThisSwing = false;
     bool bUsingFallbackMoveTimer = false;
 
     FVector FallbackDodgeDir = FVector::ForwardVector;

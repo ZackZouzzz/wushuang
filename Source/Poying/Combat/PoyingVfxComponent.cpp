@@ -65,7 +65,7 @@ void UPoyingVfxComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
             : 1.f;
         const float EasedAlpha = FMath::InterpEaseOut(0.f, 1.f, Alpha, 2.2f);
         const float CurrentRadius = FMath::Lerp(Ring.StartRadius, Ring.EndRadius, EasedAlpha);
-        const float CurrentThickness = FMath::Lerp(Ring.Thickness, FMath::Max(1.2f, Ring.Thickness * 0.45f), Alpha);
+        const float CurrentThickness = FMath::Lerp(Ring.Thickness, FMath::Max(0.8f, Ring.Thickness * 0.45f), Alpha);
 
         DrawDebugCircle(
             World,
@@ -125,19 +125,19 @@ void UPoyingVfxComponent::HandleHitConfirmed(AActor* Target, int32 Damage, bool 
 
         if (bEnableDebugFallbackVfx)
         {
-            const FColor BrightCyan(35, 235, 255);
-            const FColor IceWhite(190, 252, 255);
-            SpawnSparkBurst(ImpactLoc, 8, 50.f, 95.f, 0.14f, BrightCyan, IceWhite, 22.f);
+            const FColor BrightCyan(64, 238, 255);
+            const FColor IceWhite(220, 252, 255);
+            SpawnSparkBurst(ImpactLoc, 7, 30.f, 52.f, 0.12f, BrightCyan, IceWhite, 11.f);
             DrawDebugCircle(
                 World,
                 ImpactLoc,
-                42.f,
+                34.f,
                 20,
                 BrightCyan,
                 false,
-                0.14f,
+                0.12f,
                 0,
-                3.0f,
+                1.8f,
                 FVector::ForwardVector,
                 FVector::RightVector,
                 false);
@@ -170,14 +170,14 @@ void UPoyingVfxComponent::HandleHitConfirmed(AActor* Target, int32 Damage, bool 
             }
         }
 
-        const int32 RayCount = bIsHeavyHit ? 10 : 7;
-        const float MinRayLen = bIsHeavyHit ? 65.f : 48.f;
-        const float MaxRayLen = bIsHeavyHit ? 120.f : 88.f;
-        const float CoreRadius = bIsHeavyHit ? 26.f : 18.f;
-        const FColor GoldSpark(255, 215, 55);
-        const FColor OrangeSpark(255, 110, 20);
+        const int32 RayCount = bIsHeavyHit ? 9 : 6;
+        const float MinRayLen = bIsHeavyHit ? 40.f : 35.f;
+        const float MaxRayLen = bIsHeavyHit ? 65.f : 52.f;
+        const float CoreRadius = bIsHeavyHit ? 14.f : 10.f;
+        const FColor WhiteGoldSpark(255, 248, 220);
+        const FColor SharpGoldSpark(255, 208, 72);
 
-        SpawnSparkBurst(ImpactLoc, RayCount, MinRayLen, MaxRayLen, 0.14f, GoldSpark, OrangeSpark, CoreRadius);
+        SpawnSparkBurst(ImpactLoc, RayCount, MinRayLen, MaxRayLen, 0.12f, WhiteGoldSpark, SharpGoldSpark, CoreRadius);
     }
 }
 
@@ -204,11 +204,11 @@ void UPoyingVfxComponent::HandleCalloutTriggered(EPoyingCalloutType Callout, flo
 
         if (bEnableDebugFallbackVfx)
         {
-            const FColor BrightGold(255, 212, 48);
-            const FColor WarmAmber(255, 165, 30);
-            QueueExpandingRing(Center, 40.f, 280.f, 0.25f, BrightGold, 4.8f, 36);
-            QueueExpandingRing(Center + FVector(0.f, 0.f, 14.f), 25.f, 195.f, 0.20f, WarmAmber, 3.0f, 28);
-            SpawnGroundSparkRays(Center, 8, 130.f, 0.18f, BrightGold, WarmAmber);
+            const FColor BrightGold(255, 232, 128);
+            const FColor WarmAmber(245, 182, 64);
+            QueueExpandingRing(Center, 36.f, 245.f, 0.24f, BrightGold, 2.2f, 36);
+            QueueExpandingRing(Center + FVector(0.f, 0.f, 10.f), 24.f, 175.f, 0.19f, WarmAmber, 1.8f, 28);
+            SpawnGroundSparkRays(Center, 7, 78.f, 0.16f, BrightGold, WarmAmber);
         }
         break;
     }
@@ -228,20 +228,20 @@ void UPoyingVfxComponent::HandleCalloutTriggered(EPoyingCalloutType Callout, flo
 
         if (bEnableDebugFallbackVfx)
         {
-            const FColor FieryOrangeRed(255, 72, 18);
-            const FColor MoltenGold(255, 190, 35);
-            const FColor DeepCrimson(235, 32, 16);
+            const FColor FieryCrimson(230, 68, 36);
+            const FColor MoltenGold(255, 214, 96);
+            const FColor DeepCrimson(195, 36, 28);
 
-            // Vivid fiery flash sphere + bright inner core.
-            DrawDebugSphere(World, BlastCenter, 135.f, 18, FieryOrangeRed, false, 0.35f, 0, 3.5f);
-            DrawDebugSphere(World, BlastCenter, 68.f, 14, MoltenGold, false, 0.22f, 0, 3.0f);
+            // Crisp fiery flash sphere + bright inner core.
+            DrawDebugSphere(World, BlastCenter, 105.f, 16, FieryCrimson, false, 0.30f, 0, 2.0f);
+            DrawDebugSphere(World, BlastCenter, 52.f, 12, MoltenGold, false, 0.20f, 0, 1.6f);
 
-            // Dual expanding shockwave rings (325cm radius, 0.35s duration).
-            QueueExpandingRing(BlastCenter, 55.f, 325.f, 0.35f, FieryOrangeRed, 5.5f, 40);
-            QueueExpandingRing(BlastCenter + FVector(0.f, 0.f, 24.f), 40.f, 275.f, 0.35f, MoltenGold, 4.0f, 36);
+            // Dual expanding shockwave rings with slim cinematic profile.
+            QueueExpandingRing(BlastCenter, 48.f, 295.f, 0.32f, FieryCrimson, 2.4f, 40);
+            QueueExpandingRing(BlastCenter + FVector(0.f, 0.f, 18.f), 36.f, 240.f, 0.30f, MoltenGold, 1.9f, 36);
 
             // Radial ember rays bursting from the blast.
-            SpawnSparkBurst(BlastCenter, 10, 120.f, 240.f, 0.30f, FieryOrangeRed, DeepCrimson, 0.f);
+            SpawnSparkBurst(BlastCenter, 9, 68.f, 130.f, 0.26f, MoltenGold, DeepCrimson, 0.f);
         }
         break;
     }
@@ -281,12 +281,12 @@ void UPoyingVfxComponent::HandleSwingStarted(EPoyingMoveType MoveType)
         const float InnerRadius = bIsMusou ? 250.f : 190.f;
         const float RingDuration = bIsMusou ? 0.32f : 0.26f;
 
-        const FColor Crimson(225, 32, 42);
-        const FColor ImperialGold(255, 205, 52);
+        const FColor Crimson(218, 46, 54);
+        const FColor ImperialGold(255, 222, 98);
 
-        QueueExpandingRing(FeetLoc, 45.f, OuterRadius, RingDuration, Crimson, 5.2f, 38);
-        QueueExpandingRing(FeetLoc + FVector(0.f, 0.f, 8.f), 30.f, InnerRadius, RingDuration * 0.85f, ImperialGold, 3.6f, 32);
-        SpawnGroundSparkRays(FeetLoc, bIsMusou ? 10 : 8, bIsMusou ? 190.f : 145.f, 0.20f, Crimson, ImperialGold);
+        QueueExpandingRing(FeetLoc, 40.f, OuterRadius, RingDuration, Crimson, bIsMusou ? 2.4f : 2.1f, 38);
+        QueueExpandingRing(FeetLoc + FVector(0.f, 0.f, 6.f), 28.f, InnerRadius, RingDuration * 0.85f, ImperialGold, 1.8f, 32);
+        SpawnGroundSparkRays(FeetLoc, bIsMusou ? 9 : 7, bIsMusou ? 115.f : 86.f, 0.18f, ImperialGold, Crimson);
     }
 }
 
@@ -308,7 +308,7 @@ void UPoyingVfxComponent::SpawnSparkBurst(
 
     if (CoreRadius > KINDA_SMALL_NUMBER)
     {
-        DrawDebugSphere(World, Origin, CoreRadius, 10, PrimaryColor, false, FMath::Min(Duration, 0.11f), 0, 2.4f);
+        DrawDebugSphere(World, Origin, CoreRadius, 10, PrimaryColor, false, FMath::Min(Duration, 0.09f), 0, 1.5f);
     }
 
     const float BaseAngleOffset = FMath::FRandRange(0.f, TWO_PI);
@@ -326,10 +326,10 @@ void UPoyingVfxComponent::SpawnSparkBurst(
             FMath::Sin(PitchRad));
 
         const float RayLen = FMath::FRandRange(MinLength, MaxLength);
-        const FVector Start = Origin + Dir * 8.f;
+        const FVector Start = Origin + Dir * 6.f;
         const FVector End = Origin + Dir * RayLen;
         const FColor& RayColor = (i % 2 == 0) ? PrimaryColor : SecondaryColor;
-        const float Thickness = (i % 2 == 0) ? 3.2f : 2.3f;
+        const float Thickness = (i % 2 == 0) ? 2.2f : 1.5f;
 
         DrawDebugLine(World, Start, End, RayColor, false, Duration, 0, Thickness);
     }
@@ -359,8 +359,9 @@ void UPoyingVfxComponent::SpawnGroundSparkRays(
         const FVector Start = FeetOrigin + RadialDir * 24.f;
         const FVector End = FeetOrigin + RadialDir * FMath::FRandRange(Length * 0.78f, Length * 1.12f) + FVector(0.f, 0.f, FMath::FRandRange(6.f, 24.f));
         const FColor& Color = (i % 2 == 0) ? PrimaryColor : SecondaryColor;
+        const float Thickness = (i % 2 == 0) ? 2.0f : 1.5f;
 
-        DrawDebugLine(World, Start, End, Color, false, Duration, 0, 3.0f);
+        DrawDebugLine(World, Start, End, Color, false, Duration, 0, Thickness);
     }
 }
 

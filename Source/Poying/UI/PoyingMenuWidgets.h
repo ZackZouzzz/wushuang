@@ -80,6 +80,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Poying|Menu")
     void CycleDifficulty();
 
+    UFUNCTION()
+    void OnToggleCameraModeClicked();
+
     UFUNCTION(BlueprintCallable, Category = "Poying|Menu")
     void QuitToDesktop();
 
@@ -92,6 +95,12 @@ protected:
 
     UPROPERTY(Transient)
     TObjectPtr<UTextBlock> DifficultyButtonText;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UButton> CameraModeButton;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UTextBlock> CameraModeButtonText;
 };
 
 UCLASS(Abstract)

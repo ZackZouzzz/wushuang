@@ -54,8 +54,9 @@ APoyingHeroCharacter::APoyingHeroCharacter()
 
     CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
     CameraBoom->SetupAttachment(RootComponent);
-    CameraBoom->TargetArmLength = 420.f;
-    CameraBoom->SocketOffset = FVector(0.f, 35.f, 70.f);
+    CameraBoom->TargetArmLength = 540.f;
+    CameraBoom->SocketOffset = FVector(0.f, 0.f, 65.f);
+    CameraBoom->SetRelativeRotation(FRotator(-17.f, 0.f, 0.f));
     CameraBoom->bUsePawnControlRotation = true;
     CameraBoom->bEnableCameraLag = true;
     CameraBoom->CameraLagSpeed = 12.f;
@@ -159,6 +160,12 @@ void APoyingHeroCharacter::BeginPlay()
     }
     InitializeWarhorseVisuals();
 
+    if (CameraBoom)
+    {
+        CameraBoom->TargetArmLength = 540.f;
+        CameraBoom->SocketOffset = FVector(0.f, 0.f, 65.f);
+    }
+
     if (FollowCamera)
     {
         BaseHeroCameraFov = FollowCamera->FieldOfView;
@@ -185,6 +192,10 @@ void APoyingHeroCharacter::BeginPlay()
             PC->PlayerCameraManager->ViewPitchMin = MinCameraPitchDeg;
             PC->PlayerCameraManager->ViewPitchMax = MaxCameraPitchDeg;
         }
+        FRotator InitialControlRot = PC->GetControlRotation();
+        InitialControlRot.Pitch = -17.f;
+        InitialControlRot.Roll = 0.f;
+        PC->SetControlRotation(InitialControlRot);
         if (CombatMappingContext)
         {
             if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
@@ -225,6 +236,10 @@ void APoyingHeroCharacter::Tick(float DeltaSeconds)
     if (HitReactAnimTimer > 0.f)
     {
         HitReactAnimTimer = FMath::Max(0.f, HitReactAnimTimer - DeltaSeconds);
+    }
+    if (ValorBuffTimer > 0.f)
+    {
+        ValorBuffTimer = FMath::Max(0.f, ValorBuffTimer - DeltaSeconds);
     }
     UpdateExecutionCinematic(RealDelta);
 
@@ -585,6 +600,14 @@ void APoyingHeroCharacter::RefreshMovementSpeed()
     }
 }
 
+void APoyingHeroCharacter::ActivateValorBuff(float DurationSeconds)
+{
+    if (DurationSeconds > 0.f)
+    {
+        ValorBuffTimer = FMath::Max(ValorBuffTimer, DurationSeconds);
+    }
+}
+
 void APoyingHeroCharacter::ToggleMount()
 {
     if (!bIsMounted && !IsAlive())
@@ -854,6 +877,10 @@ void APoyingHeroCharacter::UpdateMountedCavalry(float DeltaSeconds)
         DrawDebugCircle(World, FrontHoofPos, 68.f, 20, FColor(235, 195, 120), false, 0.28f, 0, 3.2f, FVector(1.f, 0.f, 0.f), FVector(0.f, 1.f, 0.f), false);
         DrawDebugCircle(World, FrontHoofPos + FVector(0.f, 0.f, 6.f), 105.f, 20, FColor(255, 220, 145), false, 0.24f, 0, 2.2f, FVector(1.f, 0.f, 0.f), FVector(0.f, 1.f, 0.f), false);
         TriggerTrampleCameraShake(7.5f, 0.14f);
+        if (AudioComponent)
+        {
+            AudioComponent->PlayCavalryTrampleSound();
+        }
     }
 }
 
@@ -1439,6 +1466,10 @@ bool APoyingHeroCharacter::TryExecuteBrokenEnemy()
         FollowCamera->SetFieldOfView(BaseHeroCameraFov + ExecutionFovOffset);
     }
     TriggerTrampleCameraShake(14.0f, 0.30f);
+    if (AudioComponent)
+    {
+        AudioComponent->PlayExecutionSound();
+    }
 
     if (UGameInstance* GI = GetGameInstance())
     {

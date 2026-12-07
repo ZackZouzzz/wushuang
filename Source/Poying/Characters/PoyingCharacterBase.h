@@ -70,7 +70,7 @@ protected:
     FVector WeaponHandLocationOffset = FVector::ZeroVector;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Poying|Weapons")
-    FRotator WeaponHandRotationOffset = FRotator::ZeroRotator;
+    FRotator WeaponHandRotationOffset = FRotator(-36.f, 0.f, 0.f);
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Poying|Weapons")
     float WeaponHandleGripShiftCm = 52.f;

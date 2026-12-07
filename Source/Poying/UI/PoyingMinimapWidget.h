@@ -14,7 +14,8 @@ enum class EPoyingMinimapBlipType : uint8
     Boss,
     CampGate,
     OilJar,
-    Ally
+    Ally,
+    Pickup
 };
 
 struct FPoyingMinimapBlip

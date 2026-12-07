@@ -87,7 +87,11 @@ void UPoyingAudioComponent::HandleHitConfirmed(AActor* Target, int32 Damage, boo
     USoundBase* ChosenSound = bIsHeavyHit
         ? (HeavyHitSound ? HeavyHitSound.Get() : LightHitSound.Get())
         : LightHitSound.Get();
-    PlayCombatSound(ChosenSound, SoundLoc);
+
+    const int32 ComboCount = CombatComp.IsValid() ? CombatComp->GetComboCount() : 0;
+    const float ComboPitchBoost = FMath::Clamp(static_cast<float>(ComboCount) * 0.008f, 0.f, 0.24f);
+    const float HitPitch = FMath::Clamp(0.98f + ComboPitchBoost + FMath::RandRange(-0.03f, 0.03f), 0.95f, 1.27f);
+    PlayCombatSound(ChosenSound, SoundLoc, HitPitch);
 }
 
 void UPoyingAudioComponent::HandleCalloutTriggered(EPoyingCalloutType Callout, float Duration)
@@ -110,20 +114,73 @@ void UPoyingAudioComponent::HandleCalloutTriggered(EPoyingCalloutType Callout, f
     }
 }
 
-void UPoyingAudioComponent::PlayCombatSound(USoundBase* Sound, const FVector& Location) const
+void UPoyingAudioComponent::PlayExecutionSound()
+{
+    const AActor* Owner = GetOwner();
+    if (!Owner)
+    {
+        return;
+    }
+
+    const FVector SoundLoc = Owner->GetActorLocation();
+    USoundBase* ImpactSound = HeavyHitSound
+        ? HeavyHitSound.Get()
+        : (GuardBreakSound ? GuardBreakSound.Get() : LightHitSound.Get());
+    if (ImpactSound)
+    {
+        PlayCombatSound(ImpactSound, SoundLoc, FMath::RandRange(0.72f, 0.78f), 1.25f);
+    }
+
+    USoundBase* BurstSound = MusouRoarSound
+        ? MusouRoarSound.Get()
+        : (OilExplosionSound ? OilExplosionSound.Get() : HeavyHitSound.Get());
+    if (BurstSound && BurstSound != ImpactSound)
+    {
+        PlayCombatSound(BurstSound, SoundLoc, FMath::RandRange(0.84f, 0.92f), 1.15f);
+    }
+}
+
+void UPoyingAudioComponent::PlayCavalryTrampleSound()
+{
+    const AActor* Owner = GetOwner();
+    const UWorld* World = GetWorld();
+    if (!Owner || !World)
+    {
+        return;
+    }
+
+    const double Now = World->GetTimeSeconds();
+    if ((Now - LastCavalryTrampleTime) < 0.18)
+    {
+        return;
+    }
+    LastCavalryTrampleTime = Now;
+
+    USoundBase* TrampleSound = HeavyHitSound
+        ? HeavyHitSound.Get()
+        : (LightHitSound ? LightHitSound.Get() : GuardBreakSound.Get());
+    if (TrampleSound)
+    {
+        PlayCombatSound(TrampleSound, Owner->GetActorLocation(), FMath::RandRange(0.66f, 0.76f), 1.1f);
+    }
+}
+
+void UPoyingAudioComponent::PlayCombatSound(USoundBase* Sound, const FVector& Location, float PitchOverride, float VolumeScale) const
 {
     if (!Sound)
     {
         return;
     }
 
-    const float VolumeMultiplier = GetEffectiveSfxVolume();
+    const float VolumeMultiplier = GetEffectiveSfxVolume() * FMath::Max(VolumeScale, 0.f);
     if (VolumeMultiplier <= KINDA_SMALL_NUMBER)
     {
         return;
     }
 
-    const float PitchMultiplier = FMath::RandRange(0.92f, 1.08f);
+    const float PitchMultiplier = (PitchOverride > 0.f)
+        ? PitchOverride
+        : FMath::RandRange(0.92f, 1.08f);
     UGameplayStatics::PlaySoundAtLocation(this, Sound, Location, VolumeMultiplier, PitchMultiplier);
 }
 

@@ -101,6 +101,9 @@ public:
     void StartBossChargeRush(const FVector& TargetLocation);
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void StartBossJumpSlam(const FVector& TargetLocation);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
     void SetVulnerableWindow(float DurationSeconds) { VulnerableRemaining = FMath::Max(VulnerableRemaining, DurationSeconds); }
 
     UFUNCTION(BlueprintCallable, Category = "Poying|AI")
@@ -125,7 +128,10 @@ public:
     bool IsAttackTelegraphActive() const { return bAttackTelegraphActive; }
 
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
-    bool IsBossCharging() const { return bBossChargingWindup || BossChargeActiveRemaining > 0.f; }
+    bool IsBossCharging() const { return bBossChargingWindup || BossChargeActiveRemaining > 0.f || bBossJumpSlamActive; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsBossJumpSlamming() const { return bBossJumpSlamActive; }
 
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
     EPoyingEnemyKind GetEnemyKind() const { return EnemyData ? EnemyData->EnemyKind : EPoyingEnemyKind::Infantry; }
@@ -180,6 +186,9 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Enemy", meta = (ClampMin = "1.0"))
     float MaxPoise = 15.f;
 
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Enemy", meta = (ClampMin = "1.0"))
+    float BossJumpSlamCooldown = 9.5f;
+
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Poying|Enemy")
     float CurrentPoise = 15.f;
 
@@ -217,6 +226,11 @@ private:
     float BossChargeActiveRemaining = 0.f;
     FVector BossChargeDir = FVector::ForwardVector;
     bool bBossChargeHitHero = false;
+    bool bBossJumpSlamActive = false;
+    float BossJumpSlamWindupTimer = 0.f;
+    float BossJumpSlamCooldownRemaining = 0.f;
+    FVector BossJumpSlamTargetLoc = FVector::ZeroVector;
+    bool bBossNextPhase2SpecialIsJumpSlam = true;
     float TimeSinceLastHit = 0.f;
     bool bChainKnockedThisFlight = false;
     TWeakObjectPtr<UAnimSequence> ActiveEnemyAnim;

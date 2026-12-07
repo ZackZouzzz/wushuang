@@ -4,6 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "PoyingProjectile.generated.h"
 
+class UMaterialInstanceDynamic;
 class USphereComponent;
 class UStaticMeshComponent;
 
@@ -15,6 +16,7 @@ class POYING_API APoyingProjectile : public AActor
 public:
     APoyingProjectile();
 
+    virtual void BeginPlay() override;
     virtual void Tick(float DeltaSeconds) override;
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Projectile")
@@ -37,10 +39,27 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Projectile")
     TObjectPtr<UStaticMeshComponent> ArrowMesh;
 
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Projectile")
+    TObjectPtr<UStaticMeshComponent> ArrowTipMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Projectile")
+    TObjectPtr<UStaticMeshComponent> ArrowFletchingMesh;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> ShaftMID;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> TipMID;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> FletchingMID;
+
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Projectile")
     int32 Damage = 1;
 
 private:
+    void InitializeArrowVisuals();
+
     FVector Velocity = FVector::ZeroVector;
     float TimeToLive = 1.55f;
     bool bActive = false;

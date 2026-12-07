@@ -36,6 +36,9 @@ def create_procedural_material(
     noise_levels: int = 4,
     variation: float = 0.14,
     specular: float = 0.28,
+    dark_rgb=None,
+    light_rgb=None,
+    roughness_range=None,
 ):
     ensure_dir(MAT_DIR)
     full_path = f"{MAT_DIR}/{name}"
@@ -52,24 +55,25 @@ def create_procedural_material(
     mel = unreal.MaterialEditingLibrary
     mel.delete_all_material_expressions(mat)
 
-    # BaseColor: subtle world-space procedural noise variation around base_rgb
+    # BaseColor: world-space procedural noise variation between dark_rgb and light_rgb
+    noise_expr = None
     noise_connected = False
     try:
-        dark_rgb = _scale_rgb(base_rgb, 1.0 - variation)
-        light_rgb = _scale_rgb(base_rgb, 1.0 + variation)
+        resolved_dark = dark_rgb if dark_rgb is not None else _scale_rgb(base_rgb, 1.0 - variation)
+        resolved_light = light_rgb if light_rgb is not None else _scale_rgb(base_rgb, 1.0 + variation)
 
         color_a = mel.create_material_expression(
             mat, unreal.MaterialExpressionConstant3Vector, -600, -260
         )
         color_a.set_editor_property(
-            "constant", unreal.LinearColor(dark_rgb[0], dark_rgb[1], dark_rgb[2], 1.0)
+            "constant", unreal.LinearColor(resolved_dark[0], resolved_dark[1], resolved_dark[2], 1.0)
         )
 
         color_b = mel.create_material_expression(
             mat, unreal.MaterialExpressionConstant3Vector, -600, -100
         )
         color_b.set_editor_property(
-            "constant", unreal.LinearColor(light_rgb[0], light_rgb[1], light_rgb[2], 1.0)
+            "constant", unreal.LinearColor(resolved_light[0], resolved_light[1], resolved_light[2], 1.0)
         )
 
         noise_expr = mel.create_material_expression(
@@ -102,17 +106,44 @@ def create_procedural_material(
         )
         mel.connect_material_property(color_expr, "", unreal.MaterialProperty.MP_BASE_COLOR)
 
-    # Roughness
-    rough_expr = mel.create_material_expression(
-        mat, unreal.MaterialExpressionConstant, -300, 140
-    )
-    rough_expr.set_editor_property("r", roughness)
-    mel.connect_material_property(rough_expr, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    # Roughness: optional noise-driven roughness variation (e.g. damp trampled mud vs dry dust)
+    rough_varied = False
+    if roughness_range is not None and noise_expr is not None:
+        try:
+            rough_min_expr = mel.create_material_expression(
+                mat, unreal.MaterialExpressionConstant, -520, 140
+            )
+            rough_min_expr.set_editor_property("r", roughness_range[0])
+
+            rough_max_expr = mel.create_material_expression(
+                mat, unreal.MaterialExpressionConstant, -520, 220
+            )
+            rough_max_expr.set_editor_property("r", roughness_range[1])
+
+            rough_lerp = mel.create_material_expression(
+                mat, unreal.MaterialExpressionLinearInterpolate, -280, 160
+            )
+            mel.connect_material_expressions(rough_min_expr, "", rough_lerp, "A")
+            mel.connect_material_expressions(rough_max_expr, "", rough_lerp, "B")
+            mel.connect_material_expressions(noise_expr, "", rough_lerp, "Alpha")
+            mel.connect_material_property(rough_lerp, "", unreal.MaterialProperty.MP_ROUGHNESS)
+            rough_varied = True
+        except Exception as exc:
+            unreal.log_warning(
+                f"[upgrade_camp_materials] Roughness variation fallback for {name}: {exc}"
+            )
+
+    if not rough_varied:
+        rough_expr = mel.create_material_expression(
+            mat, unreal.MaterialExpressionConstant, -300, 140
+        )
+        rough_expr.set_editor_property("r", roughness)
+        mel.connect_material_property(rough_expr, "", unreal.MaterialProperty.MP_ROUGHNESS)
 
     # Specular (matte natural response under bright directional sunlight)
     try:
         spec_expr = mel.create_material_expression(
-            mat, unreal.MaterialExpressionConstant, -300, 240
+            mat, unreal.MaterialExpressionConstant, -300, 280
         )
         spec_expr.set_editor_property("r", specular)
         mel.connect_material_property(spec_expr, "", unreal.MaterialProperty.MP_SPECULAR)
@@ -123,31 +154,75 @@ def create_procedural_material(
     EDITOR_ASSET.save_loaded_asset(mat)
     unreal.log(
         f"[upgrade_camp_materials] Built material {full_path} "
-        f"(rgb={base_rgb}, roughness={roughness}, noise={noise_connected})"
+        f"(rgb={base_rgb}, dark={dark_rgb}, light={light_rgb}, "
+        f"roughness={roughness_range or roughness}, noise={noise_connected})"
     )
     return mat
 
 
 def build_camp_materials():
     specs = [
-        # (name, base_rgb, roughness, noise_scale, noise_levels, variation, specular)
-        ("M_Camp_Earth", (0.34, 0.27, 0.19), 0.92, 0.008, 4, 0.15, 0.22),
-        ("M_Camp_Timber", (0.18, 0.11, 0.06), 0.85, 0.015, 3, 0.14, 0.28),
-        ("M_Camp_Stone", (0.28, 0.26, 0.24), 0.88, 0.012, 4, 0.14, 0.28),
-        ("M_Camp_BannerRed", (0.62, 0.06, 0.05), 0.65, 0.020, 2, 0.10, 0.42),
-        ("M_Camp_TentCanvas", (0.48, 0.42, 0.31), 0.90, 0.014, 3, 0.10, 0.25),
+        {
+            # Weathered dark-ochre & trampled charcoal-mud blended with stone-dust patches
+            "name": "M_Camp_Earth",
+            "base_rgb": (0.20, 0.16, 0.1275),
+            "dark_rgb": (0.15, 0.11, 0.085),
+            "light_rgb": (0.25, 0.21, 0.17),
+            "roughness": 0.82,
+            "roughness_range": (0.68, 0.92),
+            "noise_scale": 0.006,
+            "noise_levels": 5,
+            "variation": 0.18,
+            "specular": 0.30,
+        },
+        {
+            # Weathered dark cedar / charred palisade timber
+            "name": "M_Camp_Timber",
+            "base_rgb": (0.18, 0.115, 0.0725),
+            "dark_rgb": (0.14, 0.09, 0.055),
+            "light_rgb": (0.22, 0.14, 0.09),
+            "roughness": 0.84,
+            "roughness_range": (0.76, 0.90),
+            "noise_scale": 0.015,
+            "noise_levels": 4,
+            "variation": 0.16,
+            "specular": 0.28,
+        },
+        {
+            # Cool weathered dark fortress granite for warm-vs-cool contrast
+            "name": "M_Camp_Stone",
+            "base_rgb": (0.24, 0.235, 0.235),
+            "dark_rgb": (0.18, 0.18, 0.19),
+            "light_rgb": (0.30, 0.29, 0.28),
+            "roughness": 0.84,
+            "roughness_range": (0.74, 0.90),
+            "noise_scale": 0.012,
+            "noise_levels": 4,
+            "variation": 0.16,
+            "specular": 0.32,
+        },
+        {
+            "name": "M_Camp_BannerRed",
+            "base_rgb": (0.62, 0.06, 0.05),
+            "roughness": 0.65,
+            "noise_scale": 0.020,
+            "noise_levels": 2,
+            "variation": 0.10,
+            "specular": 0.42,
+        },
+        {
+            "name": "M_Camp_TentCanvas",
+            "base_rgb": (0.48, 0.42, 0.31),
+            "roughness": 0.90,
+            "noise_scale": 0.014,
+            "noise_levels": 3,
+            "variation": 0.10,
+            "specular": 0.25,
+        },
     ]
     materials = {}
-    for name, rgb, roughness, noise_scale, noise_levels, variation, specular in specs:
-        materials[name] = create_procedural_material(
-            name=name,
-            base_rgb=rgb,
-            roughness=roughness,
-            noise_scale=noise_scale,
-            noise_levels=noise_levels,
-            variation=variation,
-            specular=specular,
-        )
+    for spec in specs:
+        materials[spec["name"]] = create_procedural_material(**spec)
     return materials
 
 

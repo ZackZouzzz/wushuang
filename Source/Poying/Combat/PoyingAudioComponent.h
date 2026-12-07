@@ -19,6 +19,12 @@ public:
 
     virtual void BeginPlay() override;
 
+    UFUNCTION(BlueprintCallable, Category = "Poying|Audio")
+    void PlayExecutionSound();
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Audio")
+    void PlayCavalryTrampleSound();
+
 protected:
     UFUNCTION()
     void HandleSwingStarted(EPoyingMoveType MoveType);
@@ -29,7 +35,7 @@ protected:
     UFUNCTION()
     void HandleCalloutTriggered(EPoyingCalloutType Callout, float Duration);
 
-    void PlayCombatSound(USoundBase* Sound, const FVector& Location) const;
+    void PlayCombatSound(USoundBase* Sound, const FVector& Location, float PitchOverride = -1.f, float VolumeScale = 1.f) const;
     float GetEffectiveSfxVolume() const;
     float GetEffectiveBgmVolume() const;
 
@@ -65,4 +71,5 @@ protected:
 
 private:
     TWeakObjectPtr<UPoyingCombatComponent> CombatComp;
+    double LastCavalryTrampleTime = -10.0;
 };

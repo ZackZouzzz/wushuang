@@ -11,7 +11,8 @@ UENUM(BlueprintType)
 enum class EPoyingPickupType : uint8
 {
     MeatBun UMETA(DisplayName = "Meat Bun (+3 HP)"),
-    WarWine UMETA(DisplayName = "War Wine (+35 Musou)")
+    WarWine UMETA(DisplayName = "War Wine (+35 Musou)"),
+    ValorJade UMETA(DisplayName = "Valor Jade (+25% ATK 12s)")
 };
 
 UCLASS()

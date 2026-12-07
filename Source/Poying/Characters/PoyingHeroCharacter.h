@@ -73,6 +73,18 @@ public:
     UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
     FOnPoyingExecutionFinisher OnExecutionFinisher;
 
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    UPoyingCombatComponent* GetCombatComponent() const { return CombatComponent.Get(); }
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void ActivateValorBuff(float DurationSeconds);
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsValorBuffActive() const { return ValorBuffTimer > 0.f; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    float GetValorDamageMultiplier() const { return ValorBuffTimer > 0.f ? 1.25f : 1.0f; }
+
     UFUNCTION(BlueprintCallable, Category = "Poying|Mount")
     void ToggleMount();
 
@@ -317,6 +329,7 @@ private:
     float AirPlungeAnimTimer = 0.f;
     float HurtInvulnRemaining = 0.f;
     float HitReactAnimTimer = 0.f;
+    float ValorBuffTimer = 0.f;
     float BaseMoveSpeedCm = 400.f;
     float FeverAuraDrawTimer = 0.06f;
 

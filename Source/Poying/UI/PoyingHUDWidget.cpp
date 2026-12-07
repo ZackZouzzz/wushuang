@@ -21,6 +21,12 @@
 
 namespace
 {
+    constexpr float ComboRankBounceDuration = 0.28f;
+    constexpr int32 MaxBattleFeedLines = 4;
+    constexpr float BattleFeedLifetimeSeconds = 5.5f;
+    constexpr float BattleFeedFadeOutSeconds = 0.8f;
+    constexpr float BattleFeedDefaultThrottleSeconds = 1.5f;
+
     void StyleHUDText(UTextBlock* TextWidget, int32 FontSize, bool bBold, const FLinearColor& Color, const FVector2D& ShadowOffset)
     {
         if (!TextWidget)
@@ -35,6 +41,43 @@ namespace
         TextWidget->SetShadowOffset(ShadowOffset);
         TextWidget->SetShadowColorAndOpacity(FLinearColor(0.f, 0.f, 0.f, 0.85f));
         TextWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
+    }
+
+    int32 ComputeComboRank(int32 ComboCount, FText& OutLabel, FLinearColor& OutColor)
+    {
+        if (ComboCount <= 0)
+        {
+            OutLabel = FText::GetEmpty();
+            OutColor = FLinearColor::White;
+            return 0;
+        }
+        if (ComboCount < 10)
+        {
+            OutLabel = NSLOCTEXT("PoyingHUD", "ComboRankTier1", "猛");
+            OutColor = FLinearColor(0.92f, 0.94f, 0.98f, 1.f);
+            return 1;
+        }
+        if (ComboCount < 25)
+        {
+            OutLabel = NSLOCTEXT("PoyingHUD", "ComboRankTier2", "勇");
+            OutColor = FLinearColor(0.35f, 0.90f, 1.0f, 1.f);
+            return 2;
+        }
+        if (ComboCount < 50)
+        {
+            OutLabel = NSLOCTEXT("PoyingHUD", "ComboRankTier3", "烈");
+            OutColor = FLinearColor(1.0f, 0.62f, 0.14f, 1.f);
+            return 3;
+        }
+        if (ComboCount < 100)
+        {
+            OutLabel = NSLOCTEXT("PoyingHUD", "ComboRankTier4", "破军");
+            OutColor = FLinearColor(1.0f, 0.28f, 0.22f, 1.f);
+            return 4;
+        }
+        OutLabel = NSLOCTEXT("PoyingHUD", "ComboRankTier5", "无双！");
+        OutColor = FLinearColor(1.0f, 0.84f, 0.22f, 1.f);
+        return 5;
     }
 }
 
@@ -121,6 +164,22 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         }
     }
 
+    // Top-left (Y = 132, cleanly below VitalsBackdrop Y = 28..124 and well above BattleFeedBox at Anchors 0.42): Real-Time Combat Buff Strip
+    ActiveBuffsText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ActiveBuffsText"));
+    if (ActiveBuffsText)
+    {
+        StyleHUDText(ActiveBuffsText, 15, true, FLinearColor(0.65f, 1.0f, 0.72f, 1.f), FVector2D(1.5f, 1.5f));
+        ActiveBuffsText->SetJustification(ETextJustify::Left);
+        ActiveBuffsText->SetVisibility(ESlateVisibility::Collapsed);
+        if (UCanvasPanelSlot* BuffsSlot = RootCanvas->AddChildToCanvas(ActiveBuffsText))
+        {
+            BuffsSlot->SetAnchors(FAnchors(0.f, 0.f, 0.f, 0.f));
+            BuffsSlot->SetAlignment(FVector2D(0.f, 0.f));
+            BuffsSlot->SetPosition(FVector2D(32.f, 132.f));
+            BuffsSlot->SetAutoSize(true);
+        }
+    }
+
     // Top-right (Y = 22): Bold KO Counter inside a compact dark-iron badge
     if (UBorder* KOBackdrop = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("KOCounterBackdrop")))
     {
@@ -160,7 +219,28 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         }
     }
 
-    // Top-right (Y = 258): Combo counter (below tactical minimap so they never overlap)
+    // Top-right (Y = 262): Dynamic Combo Style Rank Badge (below tactical minimap, never overlapping)
+    ComboRankText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ComboRankText"));
+    if (ComboRankText)
+    {
+        StyleHUDText(ComboRankText, 42, true, FLinearColor(0.92f, 0.94f, 0.98f, 1.f), FVector2D(2.5f, 2.5f));
+        FSlateFontInfo RankFontInfo = ComboRankText->GetFont();
+        RankFontInfo.OutlineSettings.OutlineSize = 2;
+        RankFontInfo.OutlineSettings.OutlineColor = FLinearColor(0.08f, 0.03f, 0.02f, 0.95f);
+        ComboRankText->SetFont(RankFontInfo);
+        ComboRankText->SetJustification(ETextJustify::Right);
+        ComboRankText->SetRenderTransformPivot(FVector2D(1.f, 0.5f));
+        ComboRankText->SetVisibility(ESlateVisibility::Collapsed);
+        if (UCanvasPanelSlot* ComboRankSlot = RootCanvas->AddChildToCanvas(ComboRankText))
+        {
+            ComboRankSlot->SetAnchors(FAnchors(1.f, 0.f, 1.f, 0.f));
+            ComboRankSlot->SetAlignment(FVector2D(1.f, 0.f));
+            ComboRankSlot->SetPosition(FVector2D(-36.f, 262.f));
+            ComboRankSlot->SetAutoSize(true);
+        }
+    }
+
+    // Top-right (Y = 330): Combo counter (neatly below ComboRankText so they never overlap even during 1.45x bounce)
     ComboText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ComboText"));
     if (ComboText)
     {
@@ -171,8 +251,49 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         {
             ComboSlot->SetAnchors(FAnchors(1.f, 0.f, 1.f, 0.f));
             ComboSlot->SetAlignment(FVector2D(1.f, 0.f));
-            ComboSlot->SetPosition(FVector2D(-36.f, 258.f));
+            ComboSlot->SetPosition(FVector2D(-36.f, 330.f));
             ComboSlot->SetAutoSize(true);
+        }
+    }
+
+    // Mid-left (Anchors 0.0, 0.42, X = 28): Three Kingdoms Battlefield Event Ticker (4-line auto-fading feed)
+    BattleFeedLines.Reset();
+    BattleFeedBackdrop = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("BattleFeedBackdrop"));
+    if (BattleFeedBackdrop)
+    {
+        BattleFeedBackdrop->SetBrushColor(FLinearColor(0.03f, 0.03f, 0.05f, 0.56f));
+        BattleFeedBackdrop->SetPadding(FMargin(14.f, 8.f));
+        BattleFeedBackdrop->SetVisibility(ESlateVisibility::Collapsed);
+
+        BattleFeedBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("BattleFeedBox"));
+        if (BattleFeedBox)
+        {
+            BattleFeedBox->SetVisibility(ESlateVisibility::HitTestInvisible);
+            for (int32 LineIdx = 0; LineIdx < MaxBattleFeedLines; ++LineIdx)
+            {
+                const FName LineWidgetName(*FString::Printf(TEXT("BattleFeedLine_%d"), LineIdx));
+                if (UTextBlock* FeedLine = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), LineWidgetName))
+                {
+                    StyleHUDText(FeedLine, 15, true, FLinearColor(1.0f, 0.92f, 0.72f, 1.0f), FVector2D(1.5f, 1.5f));
+                    FeedLine->SetJustification(ETextJustify::Left);
+                    FeedLine->SetVisibility(ESlateVisibility::Collapsed);
+                    if (UVerticalBoxSlot* FeedLineSlot = BattleFeedBox->AddChildToVerticalBox(FeedLine))
+                    {
+                        FeedLineSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+                        FeedLineSlot->SetPadding(FMargin(0.f, LineIdx > 0 ? 4.f : 0.f, 0.f, 0.f));
+                    }
+                    BattleFeedLines.Add(FeedLine);
+                }
+            }
+            BattleFeedBackdrop->SetContent(BattleFeedBox);
+        }
+
+        if (UCanvasPanelSlot* FeedSlot = RootCanvas->AddChildToCanvas(BattleFeedBackdrop))
+        {
+            FeedSlot->SetAnchors(FAnchors(0.f, 0.42f, 0.f, 0.42f));
+            FeedSlot->SetAlignment(FVector2D(0.f, 0.5f));
+            FeedSlot->SetPosition(FVector2D(28.f, 0.f));
+            FeedSlot->SetAutoSize(true);
         }
     }
 
@@ -498,6 +619,32 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
 {
     Super::NativeTick(MyGeometry, InDeltaTime);
 
+    BattleFeedClock += InDeltaTime;
+
+    if (ComboRankBounceTimer > 0.f)
+    {
+        ComboRankBounceTimer = FMath::Max(0.f, ComboRankBounceTimer - InDeltaTime);
+        if (ComboRankText)
+        {
+            const float Alpha = FMath::Clamp(ComboRankBounceTimer / ComboRankBounceDuration, 0.f, 1.f);
+            const float BounceScale = 1.0f + 0.45f * (Alpha * Alpha);
+            ComboRankText->SetRenderScale(FVector2D(BounceScale, BounceScale));
+        }
+    }
+
+    if (ActiveBattleFeedEntries.Num() > 0)
+    {
+        for (int32 EntryIdx = ActiveBattleFeedEntries.Num() - 1; EntryIdx >= 0; --EntryIdx)
+        {
+            ActiveBattleFeedEntries[EntryIdx].RemainingSeconds -= InDeltaTime;
+            if (ActiveBattleFeedEntries[EntryIdx].RemainingSeconds <= 0.f)
+            {
+                ActiveBattleFeedEntries.RemoveAt(EntryIdx);
+            }
+        }
+        RefreshBattleFeedDisplay();
+    }
+
     if (!BoundHero.IsValid())
     {
         if (APlayerController* PC = GetOwningPlayer())
@@ -557,6 +704,15 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
         {
             UpdateCombo(BoundCombat->GetComboCount());
             UpdateKOCount(BoundCombat->GetTotalKO());
+
+            const bool bMusouActiveNow = BoundCombat->GetCurrentMove() == EPoyingMoveType::Musou;
+            if (bMusouActiveNow && !bWasMusouActive)
+            {
+                PushBattleFeedMessageThrottled(
+                    TEXT("★ 无双乱舞 · 破阵斩将！"),
+                    FLinearColor(1.0f, 0.84f, 0.22f, 1.0f));
+            }
+            bWasMusouActive = bMusouActiveNow;
         }
     }
 
@@ -661,6 +817,39 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
             }
 
             const int32 StageIdx = CachedStageDirector->GetCurrentStage();
+            if (LastObservedStage == INDEX_NONE)
+            {
+                LastObservedStage = StageIdx;
+            }
+            else if (StageIdx != LastObservedStage)
+            {
+                const int32 PrevStage = LastObservedStage;
+                LastObservedStage = StageIdx;
+                if (StageIdx > PrevStage)
+                {
+                    PushBattleFeedMessageThrottled(
+                        FString::Printf(TEXT("★ 战局推进：进入第 %d 战段！"), StageIdx),
+                        FLinearColor(1.0f, 0.88f, 0.36f, 1.0f));
+                }
+                else if (StageIdx <= 1)
+                {
+                    bObservedBannerCaptured = false;
+                }
+            }
+
+            const bool bBannerNowCaptured = CachedStageDirector->IsBannerCaptured();
+            if (bBannerNowCaptured && !bObservedBannerCaptured)
+            {
+                bObservedBannerCaptured = true;
+                PushBattleFeedMessageThrottled(
+                    TEXT("★ 斩断敌军营旗 · 敌援已绝！"),
+                    FLinearColor(1.0f, 0.86f, 0.30f, 1.0f));
+            }
+            else if (!bBannerNowCaptured)
+            {
+                bObservedBannerCaptured = false;
+            }
+
             if (StageIdx <= 1)
             {
                 ObjectiveBase = NSLOCTEXT("PoyingHUD", "ObjStage1", "第一战段 · 营门突破");
@@ -710,6 +899,54 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
     else
     {
         UpdateStageObjective(FText::FromString(PerfBadge));
+    }
+
+    // Update Real-Time Combat Buff Strip
+    if (ActiveBuffsText)
+    {
+        TArray<FString> ActiveBuffTags;
+        ActiveBuffTags.Reserve(4);
+
+        if (BoundCombat.IsValid() && BoundCombat->IsRiposteReady())
+        {
+            ActiveBuffTags.Add(TEXT("【看破反击 1.6x】"));
+        }
+        if (BoundHero.IsValid() && BoundHero->IsValorBuffActive())
+        {
+            ActiveBuffTags.Add(TEXT("【武魂附体 +25%攻】"));
+        }
+        if (BoundCombat.IsValid() && BoundCombat->IsComboFeverActive())
+        {
+            ActiveBuffTags.Add(TEXT("【连斩狂热】"));
+        }
+        if (CachedStageDirector.IsValid() && CachedStageDirector->GetAllyMorale() >= 80.f)
+        {
+            ActiveBuffTags.Add(TEXT("【气势如虹 +15%攻】"));
+        }
+
+        const FString BuffString = ActiveBuffTags.Num() > 0
+            ? FString::Join(ActiveBuffTags, TEXT("  "))
+            : FString();
+
+        if (!bActiveBuffsInitialized || BuffString != LastActiveBuffsString)
+        {
+            bActiveBuffsInitialized = true;
+            LastActiveBuffsString = BuffString;
+
+            if (!BuffString.IsEmpty())
+            {
+                ActiveBuffsText->SetText(FText::FromString(BuffString));
+                ActiveBuffsText->SetColorAndOpacity(FSlateColor(FLinearColor(0.65f, 1.0f, 0.72f, 1.f)));
+                ActiveBuffsText->SetShadowOffset(FVector2D(1.5f, 1.5f));
+                ActiveBuffsText->SetShadowColorAndOpacity(FLinearColor(0.f, 0.f, 0.f, 0.85f));
+                ActiveBuffsText->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+            }
+            else
+            {
+                ActiveBuffsText->SetText(FText::GetEmpty());
+                ActiveBuffsText->SetVisibility(ESlateVisibility::Collapsed);
+            }
+        }
     }
 
     // Update Execution Finisher prompt when a poise-broken enemy is within range
@@ -808,6 +1045,15 @@ void UPoyingHUDWidget::BindToHero(APoyingHeroCharacter* Hero)
     BoundHero = Hero;
     bVitalsInitialized = false;
     LastDisplayedKO = -1;
+    LastKOMilestone = 0;
+    LastComboCount = 0;
+    LastComboRankTier = 0;
+    ComboRankBounceTimer = 0.f;
+    bWasMusouActive = false;
+    if (ComboRankText)
+    {
+        ComboRankText->SetRenderScale(FVector2D(1.f, 1.f));
+    }
     if (MinimapWidget)
     {
         MinimapWidget->SetTrackedHero(Hero);
@@ -855,18 +1101,51 @@ void UPoyingHUDWidget::UpdateHeroVitals(int32 CurrentHP, int32 MaxHP, float Muso
 
 void UPoyingHUDWidget::UpdateCombo(int32 ComboCount)
 {
+    const int32 ClampedCombo = FMath::Max(0, ComboCount);
+
     if (ComboText)
     {
-        if (ComboCount > 1)
+        if (ClampedCombo > 1)
         {
             ComboText->SetVisibility(ESlateVisibility::HitTestInvisible);
-            ComboText->SetText(FText::FromString(FString::Printf(TEXT("%d 连击"), ComboCount)));
+            ComboText->SetText(FText::FromString(FString::Printf(TEXT("%d 连击"), ClampedCombo)));
         }
         else
         {
             ComboText->SetVisibility(ESlateVisibility::Collapsed);
         }
     }
+
+    FText RankLabel;
+    FLinearColor RankColor = FLinearColor::White;
+    const int32 RankTier = ComputeComboRank(ClampedCombo, RankLabel, RankColor);
+
+    if (ComboRankText)
+    {
+        if (RankTier <= 0)
+        {
+            ComboRankText->SetVisibility(ESlateVisibility::Collapsed);
+            ComboRankText->SetRenderScale(FVector2D(1.f, 1.f));
+            ComboRankBounceTimer = 0.f;
+        }
+        else
+        {
+            ComboRankText->SetVisibility(ESlateVisibility::HitTestInvisible);
+            ComboRankText->SetText(RankLabel);
+            ComboRankText->SetColorAndOpacity(FSlateColor(RankColor));
+
+            const bool bTierIncreased = RankTier > LastComboRankTier;
+            const bool bCrossedTenHitStep = ClampedCombo >= 10 && (ClampedCombo / 10) > (LastComboCount / 10);
+            if (ClampedCombo > LastComboCount && (bTierIncreased || bCrossedTenHitStep))
+            {
+                ComboRankBounceTimer = ComboRankBounceDuration;
+                ComboRankText->SetRenderScale(FVector2D(1.45f, 1.45f));
+            }
+        }
+    }
+
+    LastComboCount = ClampedCombo;
+    LastComboRankTier = RankTier;
 }
 
 void UPoyingHUDWidget::UpdateKOCount(int32 TotalKO)
@@ -881,6 +1160,18 @@ void UPoyingHUDWidget::UpdateKOCount(int32 TotalKO)
     if (KOCounterText)
     {
         KOCounterText->SetText(FText::FromString(FString::Printf(TEXT("击破 %d"), ClampedKO)));
+    }
+
+    if (ClampedKO == 0)
+    {
+        LastKOMilestone = 0;
+    }
+    else if (ClampedKO >= LastKOMilestone + 50)
+    {
+        LastKOMilestone = (ClampedKO / 50) * 50;
+        PushBattleFeedMessageThrottled(
+            FString::Printf(TEXT("★ 达成 %d 斩 · 威震三军！"), LastKOMilestone),
+            FLinearColor(1.0f, 0.84f, 0.24f, 1.0f));
     }
 }
 
@@ -959,6 +1250,153 @@ void UPoyingHUDWidget::ShowCallout(EPoyingCalloutType CalloutType, float Duratio
 void UPoyingHUDWidget::HandleCombatCallout(EPoyingCalloutType Callout, float Duration)
 {
     ShowCallout(Callout, Duration);
+
+    FString FeedMessage;
+    FLinearColor FeedColor(1.0f, 0.92f, 0.72f, 1.0f);
+    switch (Callout)
+    {
+    case EPoyingCalloutType::JustDodge:
+        FeedMessage = TEXT("◆ 看破瞬闪 · 化险为夷！");
+        FeedColor = FLinearColor(0.45f, 0.92f, 1.0f, 1.0f);
+        break;
+    case EPoyingCalloutType::Deflect:
+        FeedMessage = TEXT("◆ 挥刀断矢 · 格挡飞箭！");
+        FeedColor = FLinearColor(0.84f, 0.94f, 1.0f, 1.0f);
+        break;
+    case EPoyingCalloutType::Explosion:
+        FeedMessage = TEXT("◆ 火油轰鸣 · 烈焰破阵！");
+        FeedColor = FLinearColor(1.0f, 0.56f, 0.18f, 1.0f);
+        break;
+    case EPoyingCalloutType::GuardBreak:
+        FeedMessage = TEXT("◆ 破盾崩防 · 敌阵动摇！");
+        FeedColor = FLinearColor(1.0f, 0.78f, 0.22f, 1.0f);
+        break;
+    case EPoyingCalloutType::Parry:
+        FeedMessage = TEXT("◆ 铁壁弹反 · 震退敌锋！");
+        FeedColor = FLinearColor(1.0f, 0.90f, 0.42f, 1.0f);
+        break;
+    case EPoyingCalloutType::AirSlam:
+        FeedMessage = TEXT("◆ 裂地重劈 · 震慑群敌！");
+        FeedColor = FLinearColor(1.0f, 0.68f, 0.24f, 1.0f);
+        break;
+    case EPoyingCalloutType::BossSlain:
+        FeedMessage = TEXT("★ 敌将讨取 · 士气大振！");
+        FeedColor = FLinearColor(1.0f, 0.36f, 0.24f, 1.0f);
+        break;
+    default:
+        break;
+    }
+
+    if (!FeedMessage.IsEmpty())
+    {
+        PushBattleFeedMessageThrottled(FeedMessage, FeedColor, BattleFeedDefaultThrottleSeconds);
+    }
+}
+
+void UPoyingHUDWidget::PushBattleFeedMessage(const FString& Message, FLinearColor Color)
+{
+    if (Message.IsEmpty())
+    {
+        return;
+    }
+
+    FBattleFeedEntry NewEntry;
+    NewEntry.Message = Message;
+    NewEntry.Color = Color;
+    NewEntry.RemainingSeconds = BattleFeedLifetimeSeconds;
+
+    ActiveBattleFeedEntries.Add(MoveTemp(NewEntry));
+    while (ActiveBattleFeedEntries.Num() > MaxBattleFeedLines)
+    {
+        ActiveBattleFeedEntries.RemoveAt(0);
+    }
+
+    RefreshBattleFeedDisplay();
+}
+
+void UPoyingHUDWidget::PushBattleFeedMessageThrottled(const FString& Message, const FLinearColor& Color, float ThrottleSeconds)
+{
+    if (Message.IsEmpty())
+    {
+        return;
+    }
+
+    if (const float* LastTime = BattleFeedLastPushedTime.Find(Message))
+    {
+        if ((BattleFeedClock - *LastTime) < ThrottleSeconds)
+        {
+            return;
+        }
+    }
+
+    BattleFeedLastPushedTime.Add(Message, BattleFeedClock);
+    PushBattleFeedMessage(Message, Color);
+}
+
+void UPoyingHUDWidget::RefreshBattleFeedDisplay()
+{
+    if (BattleFeedLines.IsEmpty() && BattleFeedBox && WidgetTree)
+    {
+        for (int32 LineIdx = 0; LineIdx < MaxBattleFeedLines; ++LineIdx)
+        {
+            const FName LineWidgetName(*FString::Printf(TEXT("BattleFeedLineAuto_%d"), LineIdx));
+            if (UTextBlock* FeedLine = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), LineWidgetName))
+            {
+                StyleHUDText(FeedLine, 15, true, FLinearColor(1.0f, 0.92f, 0.72f, 1.0f), FVector2D(1.5f, 1.5f));
+                FeedLine->SetJustification(ETextJustify::Left);
+                FeedLine->SetVisibility(ESlateVisibility::Collapsed);
+                if (UVerticalBoxSlot* FeedLineSlot = BattleFeedBox->AddChildToVerticalBox(FeedLine))
+                {
+                    FeedLineSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+                    FeedLineSlot->SetPadding(FMargin(0.f, LineIdx > 0 ? 4.f : 0.f, 0.f, 0.f));
+                }
+                BattleFeedLines.Add(FeedLine);
+            }
+        }
+    }
+
+    float MaxEntryOpacity = 0.f;
+    for (int32 LineIdx = 0; LineIdx < BattleFeedLines.Num(); ++LineIdx)
+    {
+        UTextBlock* LineWidget = BattleFeedLines[LineIdx];
+        if (!LineWidget)
+        {
+            continue;
+        }
+
+        if (ActiveBattleFeedEntries.IsValidIndex(LineIdx))
+        {
+            const FBattleFeedEntry& Entry = ActiveBattleFeedEntries[LineIdx];
+            const float EntryOpacity = Entry.RemainingSeconds < BattleFeedFadeOutSeconds
+                ? FMath::Clamp(Entry.RemainingSeconds / BattleFeedFadeOutSeconds, 0.f, 1.f)
+                : 1.f;
+            MaxEntryOpacity = FMath::Max(MaxEntryOpacity, EntryOpacity);
+
+            LineWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
+            LineWidget->SetText(FText::FromString(Entry.Message));
+            LineWidget->SetColorAndOpacity(FSlateColor(Entry.Color));
+            LineWidget->SetRenderOpacity(EntryOpacity);
+        }
+        else
+        {
+            LineWidget->SetVisibility(ESlateVisibility::Collapsed);
+            LineWidget->SetRenderOpacity(1.f);
+        }
+    }
+
+    if (BattleFeedBackdrop)
+    {
+        if (ActiveBattleFeedEntries.Num() > 0)
+        {
+            BattleFeedBackdrop->SetVisibility(ESlateVisibility::HitTestInvisible);
+            BattleFeedBackdrop->SetRenderOpacity(MaxEntryOpacity);
+        }
+        else
+        {
+            BattleFeedBackdrop->SetVisibility(ESlateVisibility::Collapsed);
+            BattleFeedBackdrop->SetRenderOpacity(1.f);
+        }
+    }
 }
 
 void UPoyingHUDWidget::HandleCombatHit(AActor* Target, int32 Damage, bool bBlocked)

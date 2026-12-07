@@ -24,6 +24,11 @@ if not exist "%PROJECT%" (
     exit /b 1
 )
 
+set "HTTP_PROXY="
+set "HTTPS_PROXY="
+set "ALL_PROXY="
+set "NO_PROXY=localhost,127.0.0.1,::1,[::1]"
+
 echo [Step 1/1] Running BuildCookRun (Cook + Build + Stage + Pak + Prereqs + Archive)...
 call "%RUNUAT%" BuildCookRun -project="%PROJECT%" -noP4 -platform=Win64 -clientconfig=Development -cook -allmaps -build -stage -pak -prereqs -archive -archivedirectory="%ARCHIVE_DIR%"
 set "EXIT_CODE=%ERRORLEVEL%"

@@ -15,7 +15,9 @@
 #include "Components/VerticalBoxSlot.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Platform/PoyingPlatformSubsystem.h"
@@ -315,7 +317,7 @@ void UPoyingTitleWidget::BuildDefaultLayout()
         StylePauseText(HintText, 13, false, FLinearColor(0.72f, 0.68f, 0.58f, 0.85f));
         HintText->SetJustification(ETextJustify::Left);
         HintText->SetAutoWrapText(true);
-        HintText->SetText(NSLOCTEXT("PoyingTitle", "ControlHint", "WASD 移动 · 左/右键 轻重连招 · Shift 闪避 · Space 格挡弹反 · Q 无双"));
+        HintText->SetText(NSLOCTEXT("PoyingTitle", "ControlHint", "WASD 移动 · 左/右键 轻重连招 · Space 完美闪避 · E 完美弹反 · F 破韧处决 · Q 切换兵器 · M 唤马冲阵"));
         if (UVerticalBoxSlot* HintSlot = MenuColumn->AddChildToVerticalBox(HintText))
         {
             HintSlot->SetHorizontalAlignment(HAlign_Fill);
@@ -437,7 +439,7 @@ void UPoyingPauseSettingsWidget::BuildDefaultLayout()
     {
         return;
     }
-    CardSizeBox->SetWidthOverride(420.f);
+    CardSizeBox->SetWidthOverride(460.f);
     Backdrop->SetContent(CardSizeBox);
 
     UBorder* CardGoldFrame = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("PauseCardGoldFrame"));
@@ -537,6 +539,39 @@ void UPoyingPauseSettingsWidget::BuildDefaultLayout()
         DiffBtn->OnClicked.AddDynamic(this, &UPoyingPauseSettingsWidget::CycleDifficulty);
     }
 
+    bool bInitialWideCamera = false;
+    APlayerController* InitialPC = GetOwningPlayer();
+    if (!InitialPC)
+    {
+        InitialPC = UGameplayStatics::GetPlayerController(this, 0);
+    }
+    if (APawn* InitialPawn = InitialPC ? InitialPC->GetPawn() : nullptr)
+    {
+        if (const USpringArmComponent* InitialSpringArm = InitialPawn->FindComponentByClass<USpringArmComponent>())
+        {
+            bInitialWideCamera = (InitialSpringArm->TargetArmLength >= 640.f);
+        }
+    }
+
+    const FText InitialCameraText = bInitialWideCamera
+        ? NSLOCTEXT("PoyingMenu", "CameraModeWide", "视角：战场广角 (740cm)")
+        : NSLOCTEXT("PoyingMenu", "CameraModeClose", "视角：英雄近景 (540cm)");
+
+    UTextBlock* CamLabel = nullptr;
+    if (UButton* CamBtn = CreatePauseMenuButton(
+        WidgetTree,
+        MenuList,
+        TEXT("CameraModeButton"),
+        InitialCameraText,
+        12.f,
+        false,
+        &CamLabel))
+    {
+        CameraModeButton = CamBtn;
+        CameraModeButtonText = CamLabel;
+        CamBtn->OnClicked.AddDynamic(this, &UPoyingPauseSettingsWidget::OnToggleCameraModeClicked);
+    }
+
     if (UButton* LanguageBtn = CreatePauseMenuButton(
         WidgetTree,
         MenuList,
@@ -553,10 +588,32 @@ void UPoyingPauseSettingsWidget::BuildDefaultLayout()
         MenuList,
         TEXT("QuitButton"),
         NSLOCTEXT("PoyingMenu", "QuitBtn", "退出桌面 (Quit)"),
-        0.f,
+        16.f,
         true))
     {
         QuitBtn->OnClicked.AddDynamic(this, &UPoyingPauseSettingsWidget::QuitToDesktop);
+    }
+
+    if (UBorder* ControlsBorder = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("PauseControlsBorder")))
+    {
+        ControlsBorder->SetBrushColor(FLinearColor(0.10f, 0.09f, 0.07f, 0.85f));
+        ControlsBorder->SetPadding(FMargin(12.f, 10.f));
+
+        if (UTextBlock* ControlsText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("PauseControlsSummary")))
+        {
+            StylePauseText(ControlsText, 13, false, FLinearColor(0.84f, 0.78f, 0.64f, 0.95f));
+            ControlsText->SetAutoWrapText(true);
+            ControlsText->SetText(NSLOCTEXT(
+                "PoyingMenu",
+                "ControlsSummary",
+                "操练键位：WASD 移动 · 左/右键 轻重连招 · Space 完美闪避 · E 完美弹反 · F 破韧处决 · Q 切换兵器 · M 唤马冲阵"));
+            ControlsBorder->SetContent(ControlsText);
+        }
+
+        if (UVerticalBoxSlot* ControlsSlot = MenuList->AddChildToVerticalBox(ControlsBorder))
+        {
+            ControlsSlot->SetHorizontalAlignment(HAlign_Fill);
+        }
     }
 }
 
@@ -633,6 +690,41 @@ void UPoyingPauseSettingsWidget::CycleDifficulty()
             {
                 DifficultyButtonText->SetText(Crowd->GetDifficultyDisplayText());
             }
+        }
+    }
+}
+
+void UPoyingPauseSettingsWidget::OnToggleCameraModeClicked()
+{
+    APlayerController* PC = GetOwningPlayer();
+    if (!PC)
+    {
+        PC = UGameplayStatics::GetPlayerController(this, 0);
+    }
+    APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+    USpringArmComponent* SpringArm = Pawn ? Pawn->FindComponentByClass<USpringArmComponent>() : nullptr;
+    if (!SpringArm)
+    {
+        return;
+    }
+
+    const bool bCurrentlyWide = (SpringArm->TargetArmLength >= 640.f);
+    if (bCurrentlyWide)
+    {
+        SpringArm->TargetArmLength = 540.f;
+        SpringArm->SocketOffset.Z = 65.f;
+        if (CameraModeButtonText)
+        {
+            CameraModeButtonText->SetText(NSLOCTEXT("PoyingMenu", "CameraModeClose", "视角：英雄近景 (540cm)"));
+        }
+    }
+    else
+    {
+        SpringArm->TargetArmLength = 740.f;
+        SpringArm->SocketOffset.Z = 105.f;
+        if (CameraModeButtonText)
+        {
+            CameraModeButtonText->SetText(NSLOCTEXT("PoyingMenu", "CameraModeWide", "视角：战场广角 (740cm)"));
         }
     }
 }

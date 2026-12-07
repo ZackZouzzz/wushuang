@@ -10,6 +10,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Rendering/DrawElements.h"
 #include "Styling/CoreStyle.h"
+#include "World/PoyingBattlePickup.h"
 #include "World/PoyingCampGate.h"
 #include "World/PoyingDestructibleProp.h"
 
@@ -230,6 +231,23 @@ void UPoyingMinimapWidget::RefreshRadarBlips()
             CachedBlips.Add({ Ratio, EPoyingMinimapBlipType::Ally, false });
         }
     }
+
+    // 5. Battlefield Pickups (MeatBuns / WarWines / ValorJades)
+    for (TActorIterator<APoyingBattlePickup> It(World); It; ++It)
+    {
+        APoyingBattlePickup* Pickup = *It;
+        if (!IsValid(Pickup) || Pickup->IsHidden())
+        {
+            continue;
+        }
+
+        const FVector Delta = Pickup->GetActorLocation() - HeroLoc;
+        const FVector2D Ratio(Delta.X * InvRange, Delta.Y * InvRange);
+        if (Ratio.SizeSquared() <= 1.f)
+        {
+            CachedBlips.Add({ Ratio, EPoyingMinimapBlipType::Pickup, false });
+        }
+    }
 }
 
 int32 UPoyingMinimapWidget::NativePaint(
@@ -381,6 +399,36 @@ int32 UPoyingMinimapWidget::NativePaint(
                 FVector2D(1.f, 1.f),
                 FLinearColor(1.0f, 1.0f, 1.0f, 0.85f));
             break;
+
+        case EPoyingMinimapBlipType::Pickup:
+        {
+            const FLinearColor PickupColor(0.35f, 1.0f, 0.55f, 1.0f);
+            DrawFilledBox(
+                OutDrawElements,
+                BlipLayer,
+                AllottedGeometry,
+                WhiteBrush,
+                ScreenPos - FVector2D(2.f, 0.75f),
+                FVector2D(4.f, 1.5f),
+                PickupColor);
+            DrawFilledBox(
+                OutDrawElements,
+                BlipLayer,
+                AllottedGeometry,
+                WhiteBrush,
+                ScreenPos - FVector2D(0.75f, 2.f),
+                FVector2D(1.5f, 4.f),
+                PickupColor);
+            DrawFilledBox(
+                OutDrawElements,
+                BlipLayer,
+                AllottedGeometry,
+                WhiteBrush,
+                ScreenPos - FVector2D(0.75f, 0.75f),
+                FVector2D(1.5f, 1.5f),
+                FLinearColor(1.0f, 0.94f, 0.52f, 1.0f));
+            break;
+        }
 
         case EPoyingMinimapBlipType::Boss:
         {

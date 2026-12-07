@@ -156,6 +156,11 @@ void UPoyingCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType,
         JustDodgeSurgeTimer = FMath::Max(0.f, JustDodgeSurgeTimer - DeltaTime);
     }
 
+    if (RiposteBuffTimer > 0.f)
+    {
+        RiposteBuffTimer = FMath::Max(0.f, RiposteBuffTimer - DeltaTime);
+    }
+
     if (CurrentMove == EPoyingMoveType::Idle && HeroOwner.IsValid())
     {
         const float HorizontalSpeed = static_cast<float>(HeroOwner->GetVelocity().Size2D());
@@ -258,6 +263,11 @@ void UPoyingCombatComponent::OnMoveMontageEnded()
     bSteeringWindowOpen = false;
     bSurgeActive = false;
     bDashAttackActive = false;
+    if (bRiposteConsumedThisSwing)
+    {
+        RiposteBuffTimer = 0.f;
+        bRiposteConsumedThisSwing = false;
+    }
     bUsingFallbackMoveTimer = false;
     if (bEndedDodge)
     {
@@ -429,6 +439,11 @@ void UPoyingCombatComponent::ExecuteMove(EPoyingCombatInput InputKey)
     bSteeringWindowOpen = false;
     bSurgeActive = false;
     bDashAttackActive = false;
+    if (bRiposteConsumedThisSwing)
+    {
+        RiposteBuffTimer = 0.f;
+        bRiposteConsumedThisSwing = false;
+    }
     bUsingFallbackMoveTimer = false;
     FallbackStruckActors.Reset();
 
@@ -763,6 +778,10 @@ void UPoyingCombatComponent::TickFallbackMove(float DeltaTime)
         {
             TrailColor = FColor(120, 235, 255); // Crisp cyan-gold burst for Dash/Sprint Cleave
         }
+        if (RiposteBuffTimer > 0.f)
+        {
+            TrailColor = FColor(255, 240, 120); // Radiant gold-white blade trail for Just-Parry Riposte
+        }
 
         PerformFallbackSweepArc(SwingData, Lo, Hi, TrailColor, PrevAng, CurrAng);
     }
@@ -1086,10 +1105,20 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
     }
     if (Req.bHeavyImpact && BoonComp.IsValid())
     {
-        Req.Damage = FMath::Max(1, FMath::RoundToInt(Req.Damage * BoonComp->GetHeavyDamageScale()));
+        Req.Damage = FMath::Max(1, FMath::RoundToInt(static_cast<float>(Req.Damage) * BoonComp->GetHeavyDamageScale()));
     }
     Req.bIgnoreBossPoise = (CurrentMove == EPoyingMoveType::Musou || CurrentMove == EPoyingMoveType::C6_Finisher);
     Req.bSurgePowered = bSurgeActive;
+
+    const bool bRiposteHit = (RiposteBuffTimer > 0.f);
+    if (bRiposteHit)
+    {
+        Req.Damage = FMath::Max(1, FMath::RoundToInt(static_cast<float>(Req.Damage) * 1.6f));
+        Req.bBreaksFrontalShield = true;
+        Req.bHeavyImpact = true;
+        Req.bIgnoreBossPoise = true;
+        Req.PoiseDamage = FMath::Max(Req.PoiseDamage * 1.6f, 65.f);
+    }
 
     const FPoyingHitResult Outcome = Enemy->ReceiveBladeHit(Req);
     OnHitConfirmed.Broadcast(Enemy, Outcome.FinalDamage, Outcome.bBlockedByShield);
@@ -1107,10 +1136,12 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
         return;
     }
 
+    bool bBroadcastedGuardBreakCallout = false;
     if (Outcome.bGuardBroken)
     {
         TriggerCameraFovKick(6.f);
         OnCalloutTriggered.Broadcast(EPoyingCalloutType::GuardBreak, 1.0f);
+        bBroadcastedGuardBreakCallout = true;
         if (UGameInstance* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr)
         {
             if (UPoyingPlatformSubsystem* Platform = GI->GetSubsystem<UPoyingPlatformSubsystem>())
@@ -1122,6 +1153,24 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
     else if (Req.bHeavyImpact || CurrentMove == EPoyingMoveType::Musou)
     {
         TriggerCameraFovKick(4.5f);
+    }
+
+    if (bRiposteHit)
+    {
+        const bool bFirstRiposteHitThisSwing = !bRiposteConsumedThisSwing;
+        bRiposteConsumedThisSwing = true;
+        TriggerCameraFovKick(7.0f);
+        TriggerCameraShake(14.0f, 0.20f);
+        if (bFirstRiposteHitThisSwing && !bBroadcastedGuardBreakCallout)
+        {
+            OnCalloutTriggered.Broadcast(EPoyingCalloutType::GuardBreak, 1.15f);
+        }
+        if (UWorld* World = GetWorld())
+        {
+            const FVector ImpactLoc = Enemy->GetActorLocation() + FVector(0.f, 0.f, 65.f);
+            DrawDebugCircle(World, ImpactLoc, 105.f, 24, FColor(255, 235, 95), false, 0.25f, 0, 4.5f, FVector(1.f, 0.f, 0.f), FVector(0.f, 1.f, 0.f), false);
+            DrawDebugString(World, Enemy->GetActorLocation() + FVector(0.f, 0.f, 160.f), TEXT("弹反重击!"), nullptr, FColor(255, 235, 95), 0.95f, true, 1.75f);
+        }
     }
 
     ++CurrentSwingHits;
@@ -1224,7 +1273,10 @@ void UPoyingCombatComponent::TriggerJustDodge()
 void UPoyingCombatComponent::TriggerPerfectParry(const FVector& AttackerLocation)
 {
     JustDodgeSurgeTimer = 1.2f;
+    RiposteBuffTimer = 2.5f;
+    bRiposteConsumedThisSwing = false;
     AddMusou(25.f);
+    AddMusou(15.f);
     ComboCount += 2;
     ComboTimerRemaining = 3.2f;
     UpdateComboFeverState();
