@@ -17,7 +17,9 @@
 #include "Misc/App.h"
 #include "Platform/PoyingPlatformSubsystem.h"
 #include "Platform/PoyingSaveGame.h"
+#include "World/PoyingBladeWaveProjectile.h"
 #include "World/PoyingDestructibleProp.h"
+#include "World/PoyingPoolSubsystem.h"
 #include "World/PoyingProjectile.h"
 
 UPoyingCombatComponent::UPoyingCombatComponent()
@@ -53,6 +55,11 @@ void UPoyingCombatComponent::BeginPlay()
 
 void UPoyingCombatComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+    bBladePulseWindowCurrentlyOpen = false;
+    PostAttackRecoveryTimer = 0.f;
+    GapCloseTimer = 0.f;
+    GapCloseVelocity = FVector::ZeroVector;
+    LaunchFollowWindowTimer = 0.f;
     if (JustDodgeSlowMoTimer > 0.f || KillCamRemainingRealSeconds > 0.f)
     {
         JustDodgeSlowMoTimer = 0.f;
@@ -141,13 +148,105 @@ void UPoyingCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType,
         }
     }
 
-    if (ComboTimerRemaining > 0.f)
+    // Dynamic Combo Heat & Step-Down Decay (Pillar 1)
+    const bool bMounted = HeroOwner.IsValid() && HeroOwner->IsMounted();
+    const float HeroSpeed2D = HeroOwner.IsValid() ? static_cast<float>(HeroOwner->GetVelocity().Size2D()) : 0.f;
+    if (HeroOwner.IsValid() && HeroSpeed2D >= 320.f)
     {
-        ComboTimerRemaining = FMath::Max(0.f, ComboTimerRemaining - DeltaTime);
-        if (ComboTimerRemaining <= 0.f)
+        SprintTowardEnemyScanTimer -= DeltaTime;
+        if (SprintTowardEnemyScanTimer <= 0.f)
         {
-            ComboCount = 0;
-            UpdateComboFeverState();
+            SprintTowardEnemyScanTimer = 0.15f;
+            bool bFoundEnemyAhead = false;
+            if (UWorld* World = GetWorld())
+            {
+                const FVector MoveDir2D = HeroOwner->GetVelocity().GetSafeNormal2D();
+                const FVector HeroLoc = HeroOwner->GetActorLocation();
+                constexpr double MaxSprintPreservationDistSq = 2500.0 * 2500.0;
+                if (!MoveDir2D.IsNearlyZero())
+                {
+                    for (TActorIterator<APoyingEnemyCharacter> It(World); It; ++It)
+                    {
+                        const APoyingEnemyCharacter* Enemy = *It;
+                        if (!Enemy || !Enemy->IsAlive())
+                        {
+                            continue;
+                        }
+                        const FVector ToEnemy = Enemy->GetActorLocation() - HeroLoc;
+                        const double DistSq2D = ToEnemy.SizeSquared2D();
+                        if (DistSq2D <= 1.0 || DistSq2D > MaxSprintPreservationDistSq)
+                        {
+                            continue;
+                        }
+                        const float MoveDot = static_cast<float>(FVector::DotProduct(MoveDir2D, ToEnemy.GetSafeNormal2D()));
+                        if (MoveDot >= 0.35f)
+                        {
+                            bFoundEnemyAhead = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            bCachedMovingTowardEnemy = bFoundEnemyAhead;
+        }
+    }
+    else
+    {
+        bCachedMovingTowardEnemy = false;
+        SprintTowardEnemyScanTimer = 0.f;
+    }
+
+    const bool bSprintingTowardEnemy = HeroOwner.IsValid() && (HeroSpeed2D >= 320.f) && bCachedMovingTowardEnemy;
+    camp::updateComboHeat(ComboHeat, DeltaTime, bSprintingTowardEnemy, bMounted);
+    if (ComboCount != ComboHeat.comboCount)
+    {
+        ComboCount = ComboHeat.comboCount;
+        CurrentAura = camp::computeAuraStats(ComboCount);
+        UpdateComboFeverState();
+    }
+    bComboHeatPreserved = (ComboCount > 0) && (bMounted || bSprintingTowardEnemy);
+
+    if (LaunchFollowWindowTimer > 0.f)
+    {
+        LaunchFollowWindowTimer = FMath::Max(0.f, LaunchFollowWindowTimer - DeltaTime);
+    }
+
+    if (SwitchCancelChainTimer > 0.f)
+    {
+        SwitchCancelChainTimer = FMath::Max(0.f, SwitchCancelChainTimer - DeltaTime);
+        if (SwitchCancelChainTimer <= 0.f)
+        {
+            bSwitchCancelChainReady = false;
+        }
+    }
+
+    if (SwitchCancelWeaponPoseTimer > 0.f)
+    {
+        SwitchCancelWeaponPoseTimer = FMath::Max(0.f, SwitchCancelWeaponPoseTimer - DeltaTime);
+        if (CurrentMove == EPoyingMoveType::Idle && HeroOwner.IsValid())
+        {
+            const float PoseAlpha = FMath::Clamp(SwitchCancelWeaponPoseTimer / 0.18f, 0.f, 1.f);
+            HeroOwner->SetWeaponSwingTransform(FMath::Lerp(0.f, 165.f, PoseAlpha), 0.f);
+        }
+    }
+
+    // Magnetic Gap-Closer glide (Pillar 2)
+    if (GapCloseTimer > 0.f)
+    {
+        if (HeroOwner.IsValid() && CurrentMove != EPoyingMoveType::Idle && CurrentMove != EPoyingMoveType::Dodge && CurrentMove != EPoyingMoveType::Guard)
+        {
+            const float GlideStepDt = FMath::Min(DeltaTime, GapCloseTimer);
+            HeroOwner->AddActorWorldOffset(GapCloseVelocity * GlideStepDt, true);
+            GapCloseTimer = FMath::Max(0.f, GapCloseTimer - DeltaTime);
+            if (GapCloseTimer <= 0.f)
+            {
+                GapCloseVelocity = FVector::ZeroVector;
+            }
+        }
+        else
+        {
+            GapCloseTimer = 0.f;
+            GapCloseVelocity = FVector::ZeroVector;
         }
     }
 
@@ -161,10 +260,14 @@ void UPoyingCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType,
         RiposteBuffTimer = FMath::Max(0.f, RiposteBuffTimer - DeltaTime);
     }
 
+    if (PostAttackRecoveryTimer > 0.f)
+    {
+        PostAttackRecoveryTimer = FMath::Max(0.f, PostAttackRecoveryTimer - DeltaTime);
+    }
+
     if (CurrentMove == EPoyingMoveType::Idle && HeroOwner.IsValid())
     {
-        const float HorizontalSpeed = static_cast<float>(HeroOwner->GetVelocity().Size2D());
-        if (HorizontalSpeed >= 460.f)
+        if (HeroSpeed2D >= 460.f)
         {
             DashAttackWindowTimer = 0.38f;
         }
@@ -182,15 +285,28 @@ void UPoyingCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType,
     {
         const bool bIsAttackMove = (CurrentMove != EPoyingMoveType::Dodge && CurrentMove != EPoyingMoveType::Guard);
         const float BoonSpeedScale = (bIsAttackMove && BoonComp.IsValid()) ? BoonComp->GetAttackSpeedScale(ComboCount) : 1.f;
-        const float FeverSpeedScale = (bIsAttackMove && bComboFeverActive) ? 1.12f : 1.f;
-        const float MoveDelta = DeltaTime * BoonSpeedScale * FeverSpeedScale;
+        const float AuraSpeedScale = bIsAttackMove ? CurrentAura.attackSpeedMult : 1.f;
+        const float ExSpeedScale = (bIsAttackMove && bExFinisherActive) ? 1.22f : 1.f;
+        const float MoveDelta = DeltaTime * BoonSpeedScale * AuraSpeedScale * ExSpeedScale;
         PrevMoveElapsed = MoveElapsedSeconds;
         MoveElapsedSeconds += MoveDelta;
+
+        if (!bHeavyWaveSpawnedThisSwing &&
+            CurrentAura.spawnHeavyBladeWave &&
+            IsGroundedHeavyWaveMove(CurrentMove) &&
+            MoveElapsedSeconds >= GetActivePhaseStartSeconds())
+        {
+            bHeavyWaveSpawnedThisSwing = true;
+            SpawnHeavyAuraBladeWave();
+        }
+
         if (bUsingFallbackMoveTimer)
         {
             TickFallbackMove(MoveDelta);
         }
     }
+
+    RefreshBladePulseWindowState();
 
     if (QueuedInput != EPoyingCombatInput::None)
     {
@@ -254,7 +370,15 @@ void UPoyingCombatComponent::SetComboWindowOpen(bool bOpen)
 
 void UPoyingCombatComponent::OnMoveMontageEnded()
 {
-    const bool bEndedDodge = (CurrentMove == EPoyingMoveType::Dodge);
+    const EPoyingMoveType EndedMove = CurrentMove;
+    const bool bEndedDodge = (EndedMove == EPoyingMoveType::Dodge);
+    const bool bEndedLightAttack =
+        (EndedMove == EPoyingMoveType::Light ||
+         EndedMove == EPoyingMoveType::Return ||
+         EndedMove == EPoyingMoveType::Chop ||
+         EndedMove == EPoyingMoveType::Light4 ||
+         EndedMove == EPoyingMoveType::Light5 ||
+         EndedMove == EPoyingMoveType::Light6);
     CurrentMove = EPoyingMoveType::Idle;
     MoveElapsedSeconds = 0.f;
     PrevMoveElapsed = 0.f;
@@ -263,6 +387,12 @@ void UPoyingCombatComponent::OnMoveMontageEnded()
     bSteeringWindowOpen = false;
     bSurgeActive = false;
     bDashAttackActive = false;
+    bExFinisherActive = false;
+    bExBurstUsedThisChain = false;
+    bHeavyWaveSpawnedThisSwing = false;
+    GapCloseTimer = 0.f;
+    GapCloseVelocity = FVector::ZeroVector;
+    SetBladePulseWindowState(false);
     if (bRiposteConsumedThisSwing)
     {
         RiposteBuffTimer = 0.f;
@@ -272,6 +402,10 @@ void UPoyingCombatComponent::OnMoveMontageEnded()
     if (bEndedDodge)
     {
         DashAttackWindowTimer = 0.38f;
+    }
+    if (bEndedLightAttack)
+    {
+        PostAttackRecoveryTimer = 0.35f;
     }
     FallbackStruckActors.Reset();
     if (BladeTrace.IsValid())
@@ -286,9 +420,750 @@ void UPoyingCombatComponent::OnMoveMontageEnded()
 
 void UPoyingCombatComponent::ResetComboOnDamage()
 {
+    camp::resetComboImmediately(ComboHeat);
     ComboCount = 0;
-    ComboTimerRemaining = 0.f;
+    bComboHeatPreserved = false;
+    bSwitchCancelChainReady = false;
+    SwitchCancelChainTimer = 0.f;
+    CurrentAura = camp::computeAuraStats(0);
     UpdateComboFeverState();
+}
+
+float UPoyingCombatComponent::GetComboHeatPercent() const
+{
+    return FMath::Clamp(ComboHeat.heatNormalized, 0.f, 1.f);
+}
+
+bool UPoyingCombatComponent::IsComboHeatPreserved() const
+{
+    return bComboHeatPreserved;
+}
+
+bool UPoyingCombatComponent::IsBladePulseWindowOpen() const
+{
+    return bBladePulseWindowCurrentlyOpen;
+}
+
+int32 UPoyingCombatComponent::GetCurrentAuraTier() const
+{
+    return static_cast<int32>(CurrentAura.tier);
+}
+
+void UPoyingCombatComponent::RegisterComboHits(int32 AddedHits)
+{
+    camp::onComboHitRegistered(ComboHeat, AddedHits);
+    ComboCount = ComboHeat.comboCount;
+    CurrentAura = camp::computeAuraStats(ComboCount);
+    UpdateComboFeverState();
+}
+
+void UPoyingCombatComponent::SetBladePulseWindowState(bool bNewOpen)
+{
+    if (bBladePulseWindowCurrentlyOpen != bNewOpen)
+    {
+        bBladePulseWindowCurrentlyOpen = bNewOpen;
+        OnBladePulseWindowChanged.Broadcast(bBladePulseWindowCurrentlyOpen);
+    }
+}
+
+void UPoyingCombatComponent::RefreshBladePulseWindowState()
+{
+    if (CurrentMove == EPoyingMoveType::Idle || bExBurstUsedThisChain || bExFinisherActive)
+    {
+        SetBladePulseWindowState(false);
+        return;
+    }
+
+    const bool bIsHeavyOrCMove = IsHeavyOrChargeMove(CurrentMove);
+    const float ActivePhaseEndSeconds = GetActivePhaseEndSeconds();
+    const bool bShouldOpen = camp::isBladePulseWindowOpen(
+        bIsHeavyOrCMove,
+        CurrentSwingHits,
+        MoveElapsedSeconds,
+        ActivePhaseEndSeconds,
+        0.22f);
+    SetBladePulseWindowState(bShouldOpen);
+}
+
+float UPoyingCombatComponent::GetActivePhaseStartSeconds() const
+{
+    if (!bUsingFallbackMoveTimer && ActiveWeaponData)
+    {
+        if (const UPoyingMoveDataAsset* MoveAsset = ActiveWeaponData->FindMove(CurrentMove))
+        {
+            return MoveAsset->WindupTime;
+        }
+    }
+    const camp::HeroStyle CoreStyle = (HeroOwner.IsValid() && HeroOwner->GetWeaponStyle() == EPoyingWeaponStyle::TwinHalberd)
+        ? camp::HeroStyle::TwinHalberd
+        : camp::HeroStyle::Guandao;
+    return GetSwingDataForMove(CurrentMove, CoreStyle).prep;
+}
+
+float UPoyingCombatComponent::GetActivePhaseEndSeconds() const
+{
+    if (!bUsingFallbackMoveTimer && ActiveWeaponData)
+    {
+        if (const UPoyingMoveDataAsset* MoveAsset = ActiveWeaponData->FindMove(CurrentMove))
+        {
+            return MoveAsset->WindupTime + MoveAsset->ActiveTime;
+        }
+    }
+    const camp::HeroStyle CoreStyle = (HeroOwner.IsValid() && HeroOwner->GetWeaponStyle() == EPoyingWeaponStyle::TwinHalberd)
+        ? camp::HeroStyle::TwinHalberd
+        : camp::HeroStyle::Guandao;
+    const camp::Swing SwingData = GetSwingDataForMove(CurrentMove, CoreStyle);
+    return SwingData.prep + SwingData.active;
+}
+
+void UPoyingCombatComponent::SpawnHeavyAuraBladeWave()
+{
+    UWorld* World = GetWorld();
+    if (!World || !HeroOwner.IsValid() || CurrentAura.bladeWaveRangeCm <= 0.f)
+    {
+        return;
+    }
+
+    UPoyingPoolSubsystem* Pool = World->GetSubsystem<UPoyingPoolSubsystem>();
+    if (!Pool)
+    {
+        return;
+    }
+
+    FVector ForwardDir = HeroOwner->GetActorForwardVector().GetSafeNormal2D();
+    if (ForwardDir.IsNearlyZero())
+    {
+        ForwardDir = FVector::ForwardVector;
+    }
+    const FVector SpawnLoc = HeroOwner->GetActorLocation() + ForwardDir * 90.f + FVector(0.f, 0.f, 46.f);
+
+    const UPoyingMoveDataAsset* MoveAsset = ActiveWeaponData ? ActiveWeaponData->FindMove(CurrentMove) : nullptr;
+    const camp::HeroStyle CoreStyle = (HeroOwner->GetWeaponStyle() == EPoyingWeaponStyle::TwinHalberd)
+        ? camp::HeroStyle::TwinHalberd
+        : camp::HeroStyle::Guandao;
+    const int32 BaseDmg = MoveAsset ? MoveAsset->BaseDamage : GetSwingDataForMove(CurrentMove, CoreStyle).damage;
+    const int32 WaveDmg = FMath::Max(1, BaseDmg);
+
+    Pool->SpawnPooledBladeWave(
+        HeroOwner.Get(),
+        SpawnLoc,
+        ForwardDir,
+        CurrentAura.bladeWaveRangeCm,
+        WaveDmg,
+        GetCurrentAuraTier(),
+        false);
+}
+
+void UPoyingCombatComponent::SpawnExBurstBladeWave()
+{
+    UWorld* World = GetWorld();
+    if (!World || !HeroOwner.IsValid())
+    {
+        return;
+    }
+
+    UPoyingPoolSubsystem* Pool = World->GetSubsystem<UPoyingPoolSubsystem>();
+    if (!Pool)
+    {
+        return;
+    }
+
+    FVector ForwardDir = HeroOwner->GetActorForwardVector().GetSafeNormal2D();
+    if (ForwardDir.IsNearlyZero())
+    {
+        ForwardDir = FVector::ForwardVector;
+    }
+    const FVector SpawnLoc = HeroOwner->GetActorLocation() + ForwardDir * 95.f + FVector(0.f, 0.f, 48.f);
+
+    const UPoyingMoveDataAsset* FinisherAsset = ActiveWeaponData ? ActiveWeaponData->FindMove(EPoyingMoveType::C6_Finisher) : nullptr;
+    const camp::HeroStyle CoreStyle = (HeroOwner->GetWeaponStyle() == EPoyingWeaponStyle::TwinHalberd)
+        ? camp::HeroStyle::TwinHalberd
+        : camp::HeroStyle::Guandao;
+    const int32 BaseFinisherDmg = FinisherAsset ? FinisherAsset->BaseDamage : GetSwingDataForMove(EPoyingMoveType::C6_Finisher, CoreStyle).damage;
+    const int32 ExWaveDmg = FMath::Max(1, FMath::RoundToInt(static_cast<float>(BaseFinisherDmg) * 1.45f));
+
+    Pool->SpawnPooledBladeWave(
+        HeroOwner.Get(),
+        SpawnLoc,
+        ForwardDir,
+        1200.f,
+        ExWaveDmg,
+        FMath::Max(3, GetCurrentAuraTier()),
+        true);
+}
+
+bool UPoyingCombatComponent::TriggerSwitchCancelAttack()
+{
+    UWorld* World = GetWorld();
+    if (!World || !HeroOwner.IsValid() || !HeroOwner->IsAlive() || CurrentMove == EPoyingMoveType::Musou)
+    {
+        return false;
+    }
+
+    const bool bTriggeredDuringPulse = IsBladePulseWindowOpen();
+    SetBladePulseWindowState(false);
+
+    if (USkeletalMeshComponent* SkelMesh = HeroOwner->GetMesh())
+    {
+        if (UAnimInstance* AnimInst = SkelMesh->GetAnimInstance())
+        {
+            AnimInst->Montage_Stop(0.05f);
+        }
+    }
+    if (BladeTrace.IsValid())
+    {
+        BladeTrace->EndBladeSweep();
+        BladeTrace->ResetHitDeduplication();
+    }
+
+    // Zero-recovery cancel: clear move lock immediately while priming N2 (Return) continuation
+    CurrentMove = EPoyingMoveType::Idle;
+    PostAttackRecoveryTimer = 0.f;
+    MoveElapsedSeconds = 0.f;
+    PrevMoveElapsed = 0.f;
+    QueuedInput = EPoyingCombatInput::None;
+    InputBufferRemaining = 0.f;
+    CurrentSwingHits = 0;
+    FallbackMusouPhase = -1;
+    bComboWindowOpen = true;
+    bSteeringWindowOpen = false;
+    bSurgeActive = false;
+    bDashAttackActive = false;
+    bExFinisherActive = false;
+    bExBurstUsedThisChain = false;
+    bHeavyWaveSpawnedThisSwing = false;
+    bUsingFallbackMoveTimer = false;
+    GapCloseTimer = 0.f;
+    GapCloseVelocity = FVector::ZeroVector;
+    FallbackStruckActors.Reset();
+
+    bSwitchCancelChainReady = true;
+    SwitchCancelChainTimer = 0.85f;
+    SwitchCancelWeaponPoseTimer = 0.18f;
+
+    AddMusou(bTriggeredDuringPulse ? 14.f : 8.f);
+
+    const FVector HeroLoc = HeroOwner->GetActorLocation();
+    FVector HeroForward = HeroOwner->GetActorForwardVector().GetSafeNormal2D();
+    if (HeroForward.IsNearlyZero())
+    {
+        HeroForward = FVector::ForwardVector;
+    }
+    const FVector ClusterPoint = HeroLoc + HeroForward * 155.f;
+    const float WhirlRadiusCm = 340.f + CurrentAura.extraReachCm;
+    const double WhirlRadiusSq = FMath::Square(static_cast<double>(WhirlRadiusCm));
+
+    HeroOwner->SetWeaponSwingTransform(165.f, 0.f);
+
+    // Deflect nearby enemy projectiles & shatter props within whirlwind
+    for (TActorIterator<APoyingProjectile> ArrowIt(World); ArrowIt; ++ArrowIt)
+    {
+        APoyingProjectile* Arrow = *ArrowIt;
+        if (Arrow && Arrow->IsActiveProjectile() && FVector::DistSquared2D(HeroLoc, Arrow->GetActorLocation()) <= WhirlRadiusSq)
+        {
+            if (Arrow->DeflectByBlade())
+            {
+                AddMusou(10.f);
+                RegisterComboHits(1);
+                OnCalloutTriggered.Broadcast(EPoyingCalloutType::Deflect, 1.1f);
+            }
+        }
+    }
+
+    for (TActorIterator<APoyingDestructibleProp> PropIt(World); PropIt; ++PropIt)
+    {
+        APoyingDestructibleProp* Prop = *PropIt;
+        if (Prop && Prop->IsIntact() && FVector::DistSquared2D(HeroLoc, Prop->GetActorLocation()) <= WhirlRadiusSq)
+        {
+            if (Prop->TriggerDestroy(HeroOwner.Get()))
+            {
+                OnCalloutTriggered.Broadcast(EPoyingCalloutType::Explosion, 1.25f);
+            }
+        }
+    }
+
+    const UPoyingMoveDataAsset* ChopAsset = ActiveWeaponData ? ActiveWeaponData->FindMove(EPoyingMoveType::Chop) : nullptr;
+    const camp::HeroStyle CoreStyle = (HeroOwner->GetWeaponStyle() == EPoyingWeaponStyle::TwinHalberd)
+        ? camp::HeroStyle::TwinHalberd
+        : camp::HeroStyle::Guandao;
+    const int32 SwitchDamage = FMath::Max(2, ChopAsset ? ChopAsset->BaseDamage : GetSwingDataForMove(EPoyingMoveType::Chop, CoreStyle).damage);
+
+    int32 StruckEnemies = 0;
+    for (TActorIterator<APoyingEnemyCharacter> It(World); It; ++It)
+    {
+        APoyingEnemyCharacter* Enemy = *It;
+        if (!Enemy || !Enemy->IsAlive())
+        {
+            continue;
+        }
+
+        const FVector EnemyLoc = Enemy->GetActorLocation();
+        if (FMath::Abs(EnemyLoc.Z - HeroLoc.Z) > 220.0)
+        {
+            continue;
+        }
+        if (FVector::DistSquared2D(HeroLoc, EnemyLoc) > WhirlRadiusSq)
+        {
+            continue;
+        }
+
+        FHitResult WallHit;
+        FCollisionQueryParams WallParams(SCENE_QUERY_STAT(PoyingSwitchCancelLOS), false, HeroOwner.Get());
+        WallParams.AddIgnoredActor(Enemy);
+        if (World->LineTraceSingleByChannel(WallHit, HeroLoc + FVector(0.f, 0.f, 50.f), EnemyLoc + FVector(0.f, 0.f, 50.f), ECC_Visibility, WallParams))
+        {
+            continue;
+        }
+
+        const EPoyingEnemyKind Kind = Enemy->GetEnemyKind();
+        const bool bRegularEnemy = (Kind != EPoyingEnemyKind::General && Kind != EPoyingEnemyKind::Captain);
+        const FVector ToCluster = ClusterPoint - EnemyLoc;
+        const float DistToCluster = static_cast<float>(ToCluster.Size2D());
+
+        FPoyingHitRequest Req{};
+        Req.Attacker = HeroOwner.Get();
+        Req.HitLocation = EnemyLoc + FVector(0.f, 0.f, 45.f);
+        Req.Damage = SwitchDamage;
+        Req.bBreaksFrontalShield = true;
+        Req.bHeavyImpact = false;
+        Req.PoiseDamage = 24.f * CurrentAura.poiseDamageMult;
+
+        if (bRegularEnemy && DistToCluster > 18.f)
+        {
+            Req.KnockbackDir = ToCluster.GetSafeNormal2D();
+            Req.KnockbackSpeedCm = FMath::Clamp(DistToCluster * 3.1f * CurrentAura.gatherPullMult, 95.f, 760.f);
+            Req.LaunchVerticalSpeedCm = 95.f;
+        }
+        else
+        {
+            Req.KnockbackDir = (EnemyLoc - HeroLoc).GetSafeNormal2D();
+            Req.KnockbackSpeedCm = bRegularEnemy ? 40.f : 140.f;
+            Req.LaunchVerticalSpeedCm = 0.f;
+        }
+
+        const FPoyingHitResult Outcome = Enemy->ReceiveBladeHit(Req);
+        OnHitConfirmed.Broadcast(Enemy, Outcome.FinalDamage, Outcome.bBlockedByShield);
+
+        if (!Outcome.bBlockedByShield)
+        {
+            ++StruckEnemies;
+            RegisterComboHits(1);
+
+            if (Outcome.bKilled)
+            {
+                ++TotalKO;
+                if (TotalKO > 0 && TotalKO % 50 == 0)
+                {
+                    OnCalloutTriggered.Broadcast((TotalKO % 100 == 0) ? EPoyingCalloutType::Milestone100 : EPoyingCalloutType::Milestone50, (TotalKO % 100 == 0) ? 1.8f : 1.5f);
+                }
+                AddMusou(12.f);
+                if (Kind == EPoyingEnemyKind::Captain || Kind == EPoyingEnemyKind::General)
+                {
+                    StartBossKillCam(0.45f, 0.2f);
+                    OnCalloutTriggered.Broadcast(EPoyingCalloutType::BossSlain, 1.5f);
+                }
+            }
+        }
+    }
+
+    TriggerCameraFovKick(bTriggeredDuringPulse ? 5.2f : 3.6f);
+    if (StruckEnemies > 0)
+    {
+        TriggerCameraShake(7.5f, 0.14f);
+    }
+    OnSwingStarted.Broadcast(EPoyingMoveType::Whirl);
+    return true;
+}
+
+bool UPoyingCombatComponent::TriggerLauncherUppercut()
+{
+    UWorld* World = GetWorld();
+    if (!World || !HeroOwner.IsValid() || !HeroOwner->IsAlive() || CurrentMove == EPoyingMoveType::Musou)
+    {
+        return false;
+    }
+
+    const UCharacterMovementComponent* HeroMoveComp = HeroOwner->GetCharacterMovement();
+    if (HeroMoveComp && HeroMoveComp->IsFalling())
+    {
+        return false;
+    }
+
+    SetBladePulseWindowState(false);
+
+    if (USkeletalMeshComponent* SkelMesh = HeroOwner->GetMesh())
+    {
+        if (UAnimInstance* AnimInst = SkelMesh->GetAnimInstance())
+        {
+            AnimInst->Montage_Stop(0.05f);
+        }
+    }
+    if (BladeTrace.IsValid())
+    {
+        BladeTrace->EndBladeSweep();
+        BladeTrace->ResetHitDeduplication();
+    }
+
+    CurrentMove = EPoyingMoveType::Lift;
+    MoveElapsedSeconds = 0.f;
+    PrevMoveElapsed = 0.f;
+    QueuedInput = EPoyingCombatInput::None;
+    InputBufferRemaining = 0.f;
+    CurrentSwingHits = 0;
+    FallbackMusouPhase = -1;
+    CurrentSwingHitstopUsedSec = 0.f;
+    bFrozenOnceThisSwing = false;
+    bComboWindowOpen = false;
+    bSteeringWindowOpen = false;
+    bSurgeActive = false;
+    bDashAttackActive = false;
+    bExFinisherActive = false;
+    bHeavyWaveSpawnedThisSwing = false;
+    bSwitchCancelChainReady = false;
+    SwitchCancelChainTimer = 0.f;
+    SwitchCancelWeaponPoseTimer = 0.f;
+    GapCloseTimer = 0.f;
+    GapCloseVelocity = FVector::ZeroVector;
+    bUsingFallbackMoveTimer = false;
+    FallbackStruckActors.Reset();
+
+    if (bRiposteConsumedThisSwing)
+    {
+        RiposteBuffTimer = 0.f;
+        bRiposteConsumedThisSwing = false;
+    }
+    if (JustDodgeSurgeTimer > 0.f)
+    {
+        bSurgeActive = true;
+        JustDodgeSurgeTimer = 0.f;
+    }
+
+    // Snap toward locked or nearest frontal target so the uppercut connects cleanly
+    AActor* SnapTarget = HeroOwner->GetHardLockTarget();
+    if (!SnapTarget)
+    {
+        SnapTarget = HeroOwner->FindSoftLockTarget(420.f, 65.f);
+    }
+    if (SnapTarget)
+    {
+        const FVector DirToTarget2D = (SnapTarget->GetActorLocation() - HeroOwner->GetActorLocation()).GetSafeNormal2D();
+        if (!DirToTarget2D.IsNearlyZero())
+        {
+            HeroOwner->SetActorRotation(DirToTarget2D.Rotation());
+        }
+    }
+
+    // Open follow-up leap window immediately so Space right after C launches into air-juggle
+    LaunchFollowWindowTimer = 0.70f;
+
+    bool bPlayedMontage = false;
+    if (ActiveWeaponData && HeroOwner->GetMesh())
+    {
+        if (UPoyingMoveDataAsset* MoveAsset = ActiveWeaponData->FindMove(EPoyingMoveType::Lift))
+        {
+            if (MoveAsset->Montage)
+            {
+                if (UAnimInstance* AnimInst = HeroOwner->GetMesh()->GetAnimInstance())
+                {
+                    const float BoonSpeedScale = BoonComp.IsValid() ? BoonComp->GetAttackSpeedScale(ComboCount) : 1.f;
+                    const float AuraSpeedScale = CurrentAura.attackSpeedMult;
+                    const float PlayedLength = AnimInst->Montage_Play(MoveAsset->Montage, MoveAsset->PlayRate * BoonSpeedScale * AuraSpeedScale);
+                    bPlayedMontage = (PlayedLength > 0.f);
+                }
+            }
+        }
+    }
+    bUsingFallbackMoveTimer = !bPlayedMontage;
+
+    TriggerCameraFovKick(3.2f);
+    OnSwingStarted.Broadcast(EPoyingMoveType::Lift);
+    return true;
+}
+
+bool UPoyingCombatComponent::TryTriggerLaunchChaseJump()
+{
+    if (LaunchFollowWindowTimer <= 0.f || !HeroOwner.IsValid() || !HeroOwner->IsAlive() || HeroOwner->IsMounted())
+    {
+        return false;
+    }
+
+    UCharacterMovementComponent* HeroMoveComp = HeroOwner->GetCharacterMovement();
+    if (!HeroMoveComp || HeroMoveComp->IsFalling())
+    {
+        return false;
+    }
+
+    LaunchFollowWindowTimer = 0.f;
+    QueuedInput = EPoyingCombatInput::None;
+    InputBufferRemaining = 0.f;
+    SetBladePulseWindowState(false);
+
+    if (USkeletalMeshComponent* SkelMesh = HeroOwner->GetMesh())
+    {
+        if (UAnimInstance* AnimInst = SkelMesh->GetAnimInstance())
+        {
+            AnimInst->Montage_Stop(0.05f);
+        }
+    }
+    OnMoveMontageEnded();
+
+    FVector HeroForward = HeroOwner->GetActorForwardVector().GetSafeNormal2D();
+    if (HeroForward.IsNearlyZero())
+    {
+        HeroForward = FVector::ForwardVector;
+    }
+
+    HeroOwner->LaunchCharacter(HeroForward * 180.f + FVector(0.f, 0.f, 660.f), true, true);
+    TriggerCameraFovKick(3.2f);
+
+    return true;
+}
+
+int32 UPoyingCombatComponent::ExecuteMidAirHoverSlashSweep(int32 AirStep, float SweepRadiusCm)
+{
+    UWorld* World = GetWorld();
+    if (!World || !HeroOwner.IsValid() || !HeroOwner->IsAlive())
+    {
+        return 0;
+    }
+
+    const FVector HeroLoc = HeroOwner->GetActorLocation();
+    FVector HeroForward = HeroOwner->GetActorForwardVector().GetSafeNormal2D();
+    if (HeroForward.IsNearlyZero())
+    {
+        HeroForward = FVector::ForwardVector;
+    }
+    const float EffectiveRadiusCm = FMath::Max(100.f, SweepRadiusCm) + CurrentAura.extraReachCm * 0.4f;
+    const double MaxDistSq = FMath::Square(static_cast<double>(EffectiveRadiusCm));
+
+    const EPoyingMoveType StepMove = (AirStep == 1)
+        ? EPoyingMoveType::Light
+        : ((AirStep == 2) ? EPoyingMoveType::Return : EPoyingMoveType::Chop);
+    const UPoyingMoveDataAsset* MoveAsset = ActiveWeaponData ? ActiveWeaponData->FindMove(StepMove) : nullptr;
+    const camp::HeroStyle CoreStyle = (HeroOwner->GetWeaponStyle() == EPoyingWeaponStyle::TwinHalberd)
+        ? camp::HeroStyle::TwinHalberd
+        : camp::HeroStyle::Guandao;
+    const int32 SlashDamage = FMath::Max(1, MoveAsset ? MoveAsset->BaseDamage : GetSwingDataForMove(StepMove, CoreStyle).damage);
+
+    const FVector JuggleSuspendPoint = HeroLoc + HeroForward * 135.f;
+    int32 HitEnemies = 0;
+
+    for (TActorIterator<APoyingEnemyCharacter> It(World); It; ++It)
+    {
+        APoyingEnemyCharacter* Enemy = *It;
+        if (!Enemy || !Enemy->IsAlive())
+        {
+            continue;
+        }
+
+        const FVector EnemyLoc = Enemy->GetActorLocation();
+        if (FMath::Abs(EnemyLoc.Z - HeroLoc.Z) > 235.0)
+        {
+            continue;
+        }
+        if (FVector::DistSquared2D(HeroLoc, EnemyLoc) > MaxDistSq)
+        {
+            continue;
+        }
+
+        FHitResult WallHit;
+        FCollisionQueryParams WallParams(SCENE_QUERY_STAT(PoyingAirJuggleLOS), false, HeroOwner.Get());
+        WallParams.AddIgnoredActor(Enemy);
+        if (World->LineTraceSingleByChannel(WallHit, HeroLoc + FVector(0.f, 0.f, 40.f), EnemyLoc + FVector(0.f, 0.f, 40.f), ECC_Visibility, WallParams))
+        {
+            continue;
+        }
+
+        const UCharacterMovementComponent* EnemyMove = Enemy->GetCharacterMovement();
+        const bool bEnemyAirborne = (EnemyMove != nullptr && EnemyMove->IsFalling());
+        const FVector ToSuspend = JuggleSuspendPoint - EnemyLoc;
+        const float DistToSuspend = static_cast<float>(ToSuspend.Size2D());
+
+        FPoyingHitRequest Req{};
+        Req.Attacker = HeroOwner.Get();
+        Req.HitLocation = EnemyLoc + FVector(0.f, 0.f, 45.f);
+        Req.Damage = SlashDamage;
+        Req.bBreaksFrontalShield = (AirStep >= 3);
+        Req.bHeavyImpact = false;
+        Req.PoiseDamage = ((AirStep >= 3) ? 20.f : 14.f) * CurrentAura.poiseDamageMult;
+
+        if (bEnemyAirborne)
+        {
+            Req.KnockbackDir = (DistToSuspend > 15.f) ? ToSuspend.GetSafeNormal2D() : HeroForward;
+            Req.KnockbackSpeedCm = (DistToSuspend > 15.f) ? FMath::Min(DistToSuspend * 2.4f, 240.f) : 25.f;
+            Req.LaunchVerticalSpeedCm = 160.f;
+        }
+        else
+        {
+            Req.KnockbackDir = (EnemyLoc - HeroLoc).GetSafeNormal2D();
+            Req.KnockbackSpeedCm = 120.f;
+            Req.LaunchVerticalSpeedCm = 0.f;
+        }
+
+        const FPoyingHitResult Outcome = Enemy->ReceiveBladeHit(Req);
+        OnHitConfirmed.Broadcast(Enemy, Outcome.FinalDamage, Outcome.bBlockedByShield);
+
+        if (!Outcome.bBlockedByShield)
+        {
+            ++HitEnemies;
+            if (bEnemyAirborne && Enemy->IsAlive() && !Outcome.bBossPoiseAbsorbed)
+            {
+                const FVector KeepSuspendedVel(
+                    Req.KnockbackDir.X * static_cast<double>(Req.KnockbackSpeedCm),
+                    Req.KnockbackDir.Y * static_cast<double>(Req.KnockbackSpeedCm),
+                    160.0);
+                Enemy->LaunchCharacter(KeepSuspendedVel, true, true);
+            }
+
+            RegisterComboHits(1);
+            AddMusou(9.f);
+
+            if (Outcome.bKilled)
+            {
+                ++TotalKO;
+                if (TotalKO > 0 && TotalKO % 50 == 0)
+                {
+                    OnCalloutTriggered.Broadcast((TotalKO % 100 == 0) ? EPoyingCalloutType::Milestone100 : EPoyingCalloutType::Milestone50, (TotalKO % 100 == 0) ? 1.8f : 1.5f);
+                }
+                AddMusou(12.f);
+                const EPoyingEnemyKind Kind = Enemy->GetEnemyKind();
+                if (Kind == EPoyingEnemyKind::Captain || Kind == EPoyingEnemyKind::General)
+                {
+                    StartBossKillCam(0.45f, 0.2f);
+                    OnCalloutTriggered.Broadcast(EPoyingCalloutType::BossSlain, 1.5f);
+                }
+            }
+        }
+    }
+
+    if (HitEnemies > 0)
+    {
+        TriggerCameraShake(4.0f, 0.08f);
+    }
+    OnSwingStarted.Broadcast(StepMove);
+    return HitEnemies;
+}
+
+int32 UPoyingCombatComponent::ExecuteAirPlungeLandingImpact(float SlamRadiusCm)
+{
+    UWorld* World = GetWorld();
+    if (!World || !HeroOwner.IsValid() || !HeroOwner->IsAlive())
+    {
+        return 0;
+    }
+
+    const FVector HeroLoc = HeroOwner->GetActorLocation();
+    const float EffectiveRadiusCm = FMath::Max(160.f, SlamRadiusCm) + CurrentAura.extraReachCm * 0.35f;
+    const double MaxDistSq = FMath::Square(static_cast<double>(EffectiveRadiusCm));
+
+    // Shatter nearby destructible props
+    for (TActorIterator<APoyingDestructibleProp> PropIt(World); PropIt; ++PropIt)
+    {
+        APoyingDestructibleProp* Prop = *PropIt;
+        if (Prop && Prop->IsIntact() && FVector::DistSquared2D(HeroLoc, Prop->GetActorLocation()) <= MaxDistSq)
+        {
+            if (Prop->TriggerDestroy(HeroOwner.Get()))
+            {
+                OnCalloutTriggered.Broadcast(EPoyingCalloutType::Explosion, 1.25f);
+            }
+        }
+    }
+
+    const UPoyingMoveDataAsset* SlamAsset = ActiveWeaponData ? ActiveWeaponData->FindMove(EPoyingMoveType::AirSlam) : nullptr;
+    const camp::HeroStyle CoreStyle = (HeroOwner->GetWeaponStyle() == EPoyingWeaponStyle::TwinHalberd)
+        ? camp::HeroStyle::TwinHalberd
+        : camp::HeroStyle::Guandao;
+    int32 SlamDamage = FMath::Max(2, SlamAsset ? SlamAsset->BaseDamage : GetSwingDataForMove(EPoyingMoveType::AirSlam, CoreStyle).damage);
+    if (BoonComp.IsValid())
+    {
+        SlamDamage = FMath::Max(1, FMath::RoundToInt(static_cast<float>(SlamDamage) * BoonComp->GetHeavyDamageScale()));
+    }
+
+    int32 StruckEnemies = 0;
+    for (TActorIterator<APoyingEnemyCharacter> It(World); It; ++It)
+    {
+        APoyingEnemyCharacter* Enemy = *It;
+        if (!Enemy || !Enemy->IsAlive())
+        {
+            continue;
+        }
+        // Skip enemies already struck by the mid-air AirSlam sweep during this plunge
+        if (CurrentMove == EPoyingMoveType::AirSlam && FallbackStruckActors.Contains(Enemy))
+        {
+            continue;
+        }
+
+        const FVector EnemyLoc = Enemy->GetActorLocation();
+        if (FMath::Abs(EnemyLoc.Z - HeroLoc.Z) > 220.0)
+        {
+            continue;
+        }
+        if (FVector::DistSquared2D(HeroLoc, EnemyLoc) > MaxDistSq)
+        {
+            continue;
+        }
+
+        FHitResult WallHit;
+        FCollisionQueryParams WallParams(SCENE_QUERY_STAT(PoyingAirPlungeSlamLOS), false, HeroOwner.Get());
+        WallParams.AddIgnoredActor(Enemy);
+        if (World->LineTraceSingleByChannel(WallHit, HeroLoc + FVector(0.f, 0.f, 45.f), EnemyLoc + FVector(0.f, 0.f, 45.f), ECC_Visibility, WallParams))
+        {
+            continue;
+        }
+
+        FPoyingHitRequest Req{};
+        Req.Attacker = HeroOwner.Get();
+        Req.HitLocation = EnemyLoc + FVector(0.f, 0.f, 45.f);
+        Req.KnockbackDir = (EnemyLoc - HeroLoc).GetSafeNormal2D();
+        if (Req.KnockbackDir.IsNearlyZero())
+        {
+            Req.KnockbackDir = HeroOwner->GetActorForwardVector().GetSafeNormal2D();
+        }
+        Req.Damage = SlamDamage;
+        Req.KnockbackSpeedCm = 460.f * CurrentAura.bowlingKnockbackMult;
+        Req.LaunchVerticalSpeedCm = 280.f;
+        Req.bBreaksFrontalShield = true;
+        Req.bHeavyImpact = true;
+        Req.PoiseDamage = 36.f * CurrentAura.poiseDamageMult;
+
+        const FPoyingHitResult Outcome = Enemy->ReceiveBladeHit(Req);
+        OnHitConfirmed.Broadcast(Enemy, Outcome.FinalDamage, Outcome.bBlockedByShield);
+
+        if (!Outcome.bBlockedByShield)
+        {
+            ++StruckEnemies;
+            if (CurrentMove == EPoyingMoveType::AirSlam)
+            {
+                FallbackStruckActors.Add(Enemy);
+            }
+            RegisterComboHits(1);
+            AddMusou(12.f);
+
+            if (Outcome.bKilled)
+            {
+                ++TotalKO;
+                if (TotalKO > 0 && TotalKO % 50 == 0)
+                {
+                    OnCalloutTriggered.Broadcast((TotalKO % 100 == 0) ? EPoyingCalloutType::Milestone100 : EPoyingCalloutType::Milestone50, (TotalKO % 100 == 0) ? 1.8f : 1.5f);
+                }
+                AddMusou(12.f);
+                const EPoyingEnemyKind Kind = Enemy->GetEnemyKind();
+                if (Kind == EPoyingEnemyKind::Captain || Kind == EPoyingEnemyKind::General)
+                {
+                    StartBossKillCam(0.45f, 0.2f);
+                    OnCalloutTriggered.Broadcast(EPoyingCalloutType::BossSlain, 1.5f);
+                }
+            }
+        }
+    }
+
+    TriggerCameraFovKick(4.2f);
+    TriggerCameraShake(StruckEnemies > 0 ? 12.5f : 7.0f, 0.16f);
+    if (StruckEnemies > 0)
+    {
+        OnCalloutTriggered.Broadcast(EPoyingCalloutType::AirSlam, 0.95f);
+    }
+    return StruckEnemies;
 }
 
 void UPoyingCombatComponent::UpdateComboFeverState()
@@ -306,7 +1181,7 @@ void UPoyingCombatComponent::UpdateComboFeverState()
 
 bool UPoyingCombatComponent::HasSuperArmor() const
 {
-    if (bDashAttackActive)
+    if (bDashAttackActive || bExFinisherActive)
     {
         return true;
     }
@@ -341,6 +1216,11 @@ bool UPoyingCombatComponent::CanConsumeQueuedInputNow() const
 {
     if (CurrentMove == EPoyingMoveType::Idle)
     {
+        if (PostAttackRecoveryTimer > 0.f &&
+            (QueuedInput == EPoyingCombatInput::Light || QueuedInput == EPoyingCombatInput::Heavy))
+        {
+            return false;
+        }
         return true;
     }
     if (QueuedInput == EPoyingCombatInput::Musou && MusouGauge >= MaxMusou && CurrentMove != EPoyingMoveType::Musou)
@@ -348,6 +1228,14 @@ bool UPoyingCombatComponent::CanConsumeQueuedInputNow() const
         return true;
     }
     if (QueuedInput == EPoyingCombatInput::Guard && CurrentMove != EPoyingMoveType::Musou && CurrentMove != EPoyingMoveType::Dodge)
+    {
+        return true;
+    }
+    if (QueuedInput == EPoyingCombatInput::Heavy && bBladePulseWindowCurrentlyOpen && !bExBurstUsedThisChain)
+    {
+        return true;
+    }
+    if (QueuedInput == EPoyingCombatInput::Dodge && LaunchFollowWindowTimer > 0.f)
     {
         return true;
     }
@@ -367,7 +1255,21 @@ bool UPoyingCombatComponent::CanConsumeQueuedInputNow() const
         const camp::Swing SwingData = GetSwingDataForMove(CurrentMove, Style);
         const bool bHeavyCommit = IsHeavyCommitMove(CurrentMove);
         const bool bEarlyDodge = (QueuedInput == EPoyingCombatInput::Dodge && CurrentSwingHits > 0 && !bHeavyCommit);
-        const float CancelTail = bEarlyDodge ? -0.015f : (bHeavyCommit ? 0.20f : 0.045f);
+        float CancelTail = bEarlyDodge ? -0.015f : (bHeavyCommit ? 0.20f : 0.045f);
+        if (!bEarlyDodge)
+        {
+            if (CurrentMove == EPoyingMoveType::Light ||
+                CurrentMove == EPoyingMoveType::Return ||
+                CurrentMove == EPoyingMoveType::Light4 ||
+                CurrentMove == EPoyingMoveType::Light5)
+            {
+                CancelTail = 0.16f; // Opens after 0.56s (prep 0.16 + active 0.24 + 0.16)
+            }
+            else if (CurrentMove == EPoyingMoveType::Chop || CurrentMove == EPoyingMoveType::Light6)
+            {
+                CancelTail = 0.18f; // Opens after 0.62s (prep 0.18 + active 0.26 + 0.18)
+            }
+        }
         return MoveElapsedSeconds >= SwingData.prep + SwingData.active + CancelTail;
     }
 
@@ -391,6 +1293,10 @@ EPoyingMoveType UPoyingCombatComponent::ResolveNextMove(EPoyingMoveType Previous
 
     if (InputKey == EPoyingCombatInput::Heavy)
     {
+        if (Previous == EPoyingMoveType::Idle && bSwitchCancelChainReady && SwitchCancelChainTimer > 0.f)
+        {
+            return EPoyingMoveType::Lift;
+        }
         switch (Previous)
         {
         case EPoyingMoveType::Lift:
@@ -413,6 +1319,11 @@ EPoyingMoveType UPoyingCombatComponent::ResolveNextMove(EPoyingMoveType Previous
         }
     }
 
+    if (Previous == EPoyingMoveType::Idle && bSwitchCancelChainReady && SwitchCancelChainTimer > 0.f)
+    {
+        return EPoyingMoveType::Return;
+    }
+
     // Light 6-hit combo string: Idle -> Light -> Return -> Chop -> Light4 -> Light5 -> Light6
     switch (Previous)
     {
@@ -428,9 +1339,37 @@ EPoyingMoveType UPoyingCombatComponent::ResolveNextMove(EPoyingMoveType Previous
 void UPoyingCombatComponent::ExecuteMove(EPoyingCombatInput InputKey)
 {
     const EPoyingMoveType PreviousMove = CurrentMove;
-    CurrentMove = ResolveNextMove(CurrentMove, InputKey, HasAirborneEnemyNearby());
+    const bool bFromSwitchCancel = (bSwitchCancelChainReady && SwitchCancelChainTimer > 0.f);
+    const bool bTriggeringExBurst = (InputKey == EPoyingCombatInput::Heavy && bBladePulseWindowCurrentlyOpen && !bExBurstUsedThisChain);
+
+    SetBladePulseWindowState(false);
+
+    if (bTriggeringExBurst)
+    {
+        bExBurstUsedThisChain = true;
+        bExFinisherActive = true;
+        CurrentMove = EPoyingMoveType::C6_Finisher;
+        AddMusou(12.f);
+    }
+    else
+    {
+        bExFinisherActive = false;
+        if (InputKey == EPoyingCombatInput::Light || PreviousMove == EPoyingMoveType::Idle)
+        {
+            bExBurstUsedThisChain = false;
+        }
+        CurrentMove = ResolveNextMove(CurrentMove, InputKey, HasAirborneEnemyNearby());
+    }
+
+    bSwitchCancelChainReady = false;
+    SwitchCancelChainTimer = 0.f;
+    SwitchCancelWeaponPoseTimer = 0.f;
+    GapCloseTimer = 0.f;
+    GapCloseVelocity = FVector::ZeroVector;
+
     MoveElapsedSeconds = 0.f;
     PrevMoveElapsed = 0.f;
+    PostAttackRecoveryTimer = 0.f;
     CurrentSwingHits = 0;
     FallbackMusouPhase = -1;
     CurrentSwingHitstopUsedSec = 0.f;
@@ -439,6 +1378,7 @@ void UPoyingCombatComponent::ExecuteMove(EPoyingCombatInput InputKey)
     bSteeringWindowOpen = false;
     bSurgeActive = false;
     bDashAttackActive = false;
+    bHeavyWaveSpawnedThisSwing = bTriggeringExBurst;
     if (bRiposteConsumedThisSwing)
     {
         RiposteBuffTimer = 0.f;
@@ -469,44 +1409,82 @@ void UPoyingCombatComponent::ExecuteMove(EPoyingCombatInput InputKey)
         }
     }
 
-    // Soft-lock or hard-lock snap on attack startup (never snap on dodge or guard)
+    // Soft-lock / hard-lock snap & Magnetic Gap-Closer (Pillar 2)
+    const bool bFromIdleOrSwitch = (PreviousMove == EPoyingMoveType::Idle) || bFromSwitchCancel;
+    const bool bIsAttackInput = (InputKey == EPoyingCombatInput::Light || InputKey == EPoyingCombatInput::Heavy);
+    bool bStartedGapClose = false;
+
     if (HeroOwner.IsValid() && CurrentMove != EPoyingMoveType::Dodge && CurrentMove != EPoyingMoveType::Guard)
     {
+        const UCharacterMovementComponent* HeroMoveComp = HeroOwner->GetCharacterMovement();
+        const bool bOnGround = (!HeroMoveComp || !HeroMoveComp->IsFalling());
+        const bool bCanGapClose = bOnGround && bFromIdleOrSwitch && bIsAttackInput && (CurrentMove != EPoyingMoveType::Musou);
+        const float SoftLockRangeCm = (bCanGapClose || bTriggeringExBurst)
+            ? FMath::Max(420.f, CurrentAura.gapCloseMaxRangeCm)
+            : 420.f;
+
         AActor* SnapTarget = HeroOwner->GetHardLockTarget();
         if (!SnapTarget)
         {
-            SnapTarget = HeroOwner->FindSoftLockTarget(420.f, 55.f);
+            SnapTarget = HeroOwner->FindSoftLockTarget(SoftLockRangeCm, 60.f);
         }
         if (SnapTarget)
         {
-            const FVector ToTarget = (SnapTarget->GetActorLocation() - HeroOwner->GetActorLocation()).GetSafeNormal2D();
-            if (!ToTarget.IsNearlyZero())
+            const FVector DeltaToTarget = SnapTarget->GetActorLocation() - HeroOwner->GetActorLocation();
+            const FVector DirToTarget2D = DeltaToTarget.GetSafeNormal2D();
+            if (!DirToTarget2D.IsNearlyZero())
             {
-                HeroOwner->SetActorRotation(ToTarget.Rotation());
+                HeroOwner->SetActorRotation(DirToTarget2D.Rotation());
+            }
+
+            if (bCanGapClose && !DirToTarget2D.IsNearlyZero())
+            {
+                const float Dist2D = static_cast<float>(DeltaToTarget.Size2D());
+                const float SlideCm = camp::computeGapCloserSlideCm(Dist2D, 210.f, CurrentAura.gapCloseMaxRangeCm, 145.f);
+                if (SlideCm > 10.f)
+                {
+                    constexpr float kGapCloseDurationSec = 0.11f;
+                    GapCloseTimer = kGapCloseDurationSec;
+                    GapCloseVelocity = DirToTarget2D * (SlideCm / kGapCloseDurationSec);
+                    bStartedGapClose = true;
+                    TriggerCameraFovKick(2.8f);
+                }
             }
         }
     }
 
     // Dash / Sprint Opening Attack: empower neutral Light or Heavy attack after dodge or while sprinting
     const bool bFromIdle = (PreviousMove == EPoyingMoveType::Idle);
-    const bool bIsAttackInput = (InputKey == EPoyingCombatInput::Light || InputKey == EPoyingCombatInput::Heavy);
     const float HeroGroundSpeed = HeroOwner.IsValid() ? static_cast<float>(HeroOwner->GetVelocity().Size2D()) : 0.f;
-    if (bFromIdle && bIsAttackInput && (DashAttackWindowTimer > 0.f || HeroGroundSpeed >= 460.f))
+    if (bFromIdle && bIsAttackInput && !bTriggeringExBurst && (DashAttackWindowTimer > 0.f || HeroGroundSpeed >= 460.f))
     {
         bDashAttackActive = true;
         DashAttackWindowTimer = 0.f;
         TriggerCameraFovKick(3.5f);
         if (HeroOwner.IsValid())
         {
-            const FVector LungeDir = HeroOwner->GetActorForwardVector().GetSafeNormal2D();
-            if (!LungeDir.IsNearlyZero())
+            if (!bStartedGapClose)
             {
-                HeroOwner->LaunchCharacter(LungeDir * 650.f, true, false);
+                const FVector LungeDir = HeroOwner->GetActorForwardVector().GetSafeNormal2D();
+                if (!LungeDir.IsNearlyZero())
+                {
+                    HeroOwner->LaunchCharacter(LungeDir * 650.f, true, false);
+                }
             }
-            if (UWorld* World = GetWorld())
+        }
+    }
+
+    if (bTriggeringExBurst)
+    {
+        SpawnExBurstBladeWave();
+        TriggerCameraFovKick(6.5f);
+        TriggerCameraShake(13.0f, 0.20f);
+        if (UWorld* World = GetWorld())
+        {
+            if (HeroOwner.IsValid())
             {
-                const FVector BurstCenter = HeroOwner->GetActorLocation() + FVector(0.f, 0.f, 20.f);
-                DrawDebugCircle(World, BurstCenter, 72.f, 20, FColor(120, 235, 255), false, 0.16f, 0, 3.0f, FVector(1.f, 0.f, 0.f), FVector(0.f, 1.f, 0.f), false);
+                const FVector HeroLoc = HeroOwner->GetActorLocation();
+                DrawDebugString(World, HeroLoc + FVector(0.f, 0.f, 175.f), TEXT("瞬华·EX!"), nullptr, FColor(255, 220, 85), 1.15f, true, 1.65f);
             }
         }
     }
@@ -542,9 +1520,11 @@ void UPoyingCombatComponent::ExecuteMove(EPoyingCombatInput InputKey)
             {
                 if (UAnimInstance* AnimInst = HeroOwner->GetMesh()->GetAnimInstance())
                 {
-                    const float BoonSpeedScale = BoonComp.IsValid() ? BoonComp->GetAttackSpeedScale(ComboCount) : 1.f;
-                    const float FeverSpeedScale = bComboFeverActive ? 1.12f : 1.f;
-                    const float SpeedScale = BoonSpeedScale * FeverSpeedScale;
+                    const bool bIsAttackMove = (CurrentMove != EPoyingMoveType::Dodge && CurrentMove != EPoyingMoveType::Guard);
+                    const float BoonSpeedScale = (bIsAttackMove && BoonComp.IsValid()) ? BoonComp->GetAttackSpeedScale(ComboCount) : 1.f;
+                    const float AuraSpeedScale = bIsAttackMove ? CurrentAura.attackSpeedMult : 1.f;
+                    const float ExSpeedScale = (bIsAttackMove && bExFinisherActive) ? 1.22f : 1.f;
+                    const float SpeedScale = BoonSpeedScale * AuraSpeedScale * ExSpeedScale;
                     const float PlayedLength = AnimInst->Montage_Play(MoveAsset->Montage, MoveAsset->PlayRate * SpeedScale);
                     bPlayedMontage = (PlayedLength > 0.f);
                 }
@@ -584,23 +1564,6 @@ void UPoyingCombatComponent::TickFallbackMove(float DeltaTime)
     if (CurrentMove == EPoyingMoveType::Guard)
     {
         HeroOwner->SetWeaponSwingTransform(-55.f, 25.f);
-
-        const FVector HeroOrigin = HeroOwner->GetActorLocation() + FVector(0.f, 0.f, 55.f);
-        const FVector Forward = HeroOwner->GetActorForwardVector().GetSafeNormal2D();
-        const FVector Right = HeroOwner->GetActorRightVector().GetSafeNormal2D();
-        constexpr int32 ArcSegments = 8;
-        constexpr float HalfArcRad = 0.96f;
-        constexpr float ShieldRadiusCm = 95.f;
-        const FColor ShieldColor(70, 225, 255);
-
-        for (int32 i = 0; i < ArcSegments; ++i)
-        {
-            const float A0 = FMath::Lerp(-HalfArcRad, HalfArcRad, static_cast<float>(i) / static_cast<float>(ArcSegments));
-            const float A1 = FMath::Lerp(-HalfArcRad, HalfArcRad, static_cast<float>(i + 1) / static_cast<float>(ArcSegments));
-            const FVector P0 = HeroOrigin + (Forward * FMath::Cos(A0) + Right * FMath::Sin(A0)) * ShieldRadiusCm;
-            const FVector P1 = HeroOrigin + (Forward * FMath::Cos(A1) + Right * FMath::Sin(A1)) * ShieldRadiusCm;
-            DrawDebugLine(World, P0, P1, ShieldColor, false, 0.04f, 0, 3.0f);
-        }
 
         if (MoveElapsedSeconds >= 0.42f)
         {
@@ -746,37 +1709,49 @@ void UPoyingCombatComponent::TickFallbackMove(float DeltaTime)
 
         HeroOwner->SetWeaponSwingTransform(FMath::RadiansToDegrees(CurrAng), ActivePitchDeg);
 
-        FColor TrailColor(255, 210, 65); // Gold for N1-N6
+        // 4-Tier Blade Aura Evolution tinting (1: silver-gold, 2: cyan-gold, 3: blazing crimson-gold, 4: violet-gold dragon)
+        FColor TrailColor(232, 238, 252);
+        switch (CurrentAura.tier)
+        {
+        case camp::AuraTier::Brave:
+            TrailColor = FColor(85, 238, 255); // Tier 2: Cyan-Gold Wind
+            break;
+        case camp::AuraTier::Blazing:
+            TrailColor = FColor(255, 58, 28);  // Tier 3: Blazing Crimson-Gold
+            break;
+        case camp::AuraTier::Musou:
+            TrailColor = FColor(195, 75, 255); // Tier 4: Violet-Gold Dragon
+            break;
+        case camp::AuraTier::Fierce:
+        case camp::AuraTier::None:
+        default:
+            TrailColor = FColor(232, 238, 252); // Tier 1: Silver-Gold
+            break;
+        }
+
         if (CurrentMove == EPoyingMoveType::C5_LaunchWave || CurrentMove == EPoyingMoveType::C6_Finisher)
         {
-            TrailColor = FColor(215, 110, 255); // Purple-gold for C5/C6
-            const FVector GroundCenter = HeroOwner->GetActorLocation() + FVector(0.f, 0.f, 18.f);
-            const float WaveRadius = SwingData.reach * 100.f * FMath::Clamp(AlphaCurr, 0.25f, 1.f);
-            DrawDebugCircle(
-                World,
-                GroundCenter,
-                WaveRadius,
-                32,
-                (CurrentMove == EPoyingMoveType::C6_Finisher) ? FColor(255, 200, 75) : FColor(200, 90, 255),
-                false,
-                0.08f,
-                0,
-                4.5f,
-                FVector(1.f, 0.f, 0.f),
-                FVector(0.f, 1.f, 0.f),
-                false);
+            if (CurrentAura.tier <= camp::AuraTier::Fierce)
+            {
+                TrailColor = FColor(215, 110, 255);
+            }
         }
-        else if (CurrentMove == EPoyingMoveType::Lift ||
-                 CurrentMove == EPoyingMoveType::Sweep ||
-                 CurrentMove == EPoyingMoveType::C3_Rush ||
-                 CurrentMove == EPoyingMoveType::Whirl ||
-                 CurrentMove == EPoyingMoveType::AirSlam)
+        else if (CurrentAura.tier <= camp::AuraTier::Fierce &&
+                 (CurrentMove == EPoyingMoveType::Lift ||
+                  CurrentMove == EPoyingMoveType::Sweep ||
+                  CurrentMove == EPoyingMoveType::C3_Rush ||
+                  CurrentMove == EPoyingMoveType::Whirl ||
+                  CurrentMove == EPoyingMoveType::AirSlam))
         {
-            TrailColor = FColor(255, 75, 25); // Crimson-orange for C1-C4 & AirSlam
+            TrailColor = FColor(255, 105, 45);
         }
         if (bDashAttackActive)
         {
             TrailColor = FColor(120, 235, 255); // Crisp cyan-gold burst for Dash/Sprint Cleave
+        }
+        if (bExFinisherActive)
+        {
+            TrailColor = (CurrentAura.tier == camp::AuraTier::Musou) ? FColor(225, 115, 255) : FColor(255, 85, 35);
         }
         if (RiposteBuffTimer > 0.f)
         {
@@ -818,42 +1793,13 @@ void UPoyingCombatComponent::PerformFallbackSweepArc(
     }
 
     const FVector HeroLoc = HeroOwner->GetActorLocation();
-    const FVector HeroOrigin = HeroLoc + FVector(0.f, 0.f, 45.f);
     const FVector Forward = HeroOwner->GetActorForwardVector().GetSafeNormal2D();
     const FVector Right = HeroOwner->GetActorRightVector().GetSafeNormal2D();
-    const float ReachCm = SwingData.reach * 100.f + (bDashAttackActive ? 60.f : 0.f);
+    const float ReachCm = SwingData.reach * 100.f + CurrentAura.extraReachCm + (bDashAttackActive ? 60.f : 0.f) + (bExFinisherActive ? 55.f : 0.f);
     const double MaxDistSq = FMath::Square(static_cast<double>(ReachCm + 35.f));
-
-    // Draw sleek dual-edge cinematic blade-tip arc ribbon (no radial spoke fan)
-    const float AngleDelta = CurrAngleRad - PrevAngleRad;
-    if (FMath::Abs(AngleDelta) > KINDA_SMALL_NUMBER)
-    {
-        const int32 ArcSteps = FMath::Clamp(FMath::CeilToInt(FMath::Abs(AngleDelta) / 0.12f), 1, 6);
-        const float InnerReachCm = ReachCm * 0.78f;
-        for (int32 Step = 0; Step < ArcSteps; ++Step)
-        {
-            const float T0 = static_cast<float>(Step) / static_cast<float>(ArcSteps);
-            const float T1 = static_cast<float>(Step + 1) / static_cast<float>(ArcSteps);
-            const float A0 = FMath::Lerp(PrevAngleRad, CurrAngleRad, T0);
-            const float A1 = FMath::Lerp(PrevAngleRad, CurrAngleRad, T1);
-            const FVector Dir0 = (Forward * FMath::Cos(A0) + Right * FMath::Sin(A0)).GetSafeNormal2D();
-            const FVector Dir1 = (Forward * FMath::Cos(A1) + Right * FMath::Sin(A1)).GetSafeNormal2D();
-
-            const FVector Outer0 = HeroOrigin + Dir0 * ReachCm;
-            const FVector Outer1 = HeroOrigin + Dir1 * ReachCm;
-            if (!Outer0.Equals(Outer1, 1.f))
-            {
-                DrawDebugLine(World, Outer0, Outer1, TrailColor, false, 0.14f, 0, 6.0f);
-            }
-
-            const FVector Inner0 = HeroOrigin + Dir0 * InnerReachCm;
-            const FVector Inner1 = HeroOrigin + Dir1 * InnerReachCm;
-            if (!Inner0.Equals(Inner1, 1.f))
-            {
-                DrawDebugLine(World, Inner0, Inner1, TrailColor, false, 0.14f, 0, 3.0f);
-            }
-        }
-    }
+    (void)TrailColor;
+    (void)PrevAngleRad;
+    (void)CurrAngleRad;
 
     auto IsWithinArc = [](float RelAngle, float MinRad, float MaxRad) -> bool
     {
@@ -963,9 +1909,7 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
         if (Arrow->DeflectByBlade())
         {
             AddMusou(10.f);
-            ++ComboCount;
-            ComboTimerRemaining = 3.2f;
-            UpdateComboFeverState();
+            RegisterComboHits(1);
             OnCalloutTriggered.Broadcast(EPoyingCalloutType::Deflect, 1.1f);
             if (UGameInstance* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr)
             {
@@ -1022,12 +1966,20 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
     Req.KnockbackSpeedCm = MoveAsset ? MoveAsset->KnockbackSpeedCm : (FallbackSwing.force * 100.f);
 
     float FallbackLaunchZ = 0.f;
-    if (CurrentMove == EPoyingMoveType::Lift) FallbackLaunchZ = 500.f;
-    else if (CurrentMove == EPoyingMoveType::C5_LaunchWave) FallbackLaunchZ = 540.f;
+    if (CurrentMove == EPoyingMoveType::Lift) FallbackLaunchZ = 680.f;
+    else if (CurrentMove == EPoyingMoveType::C5_LaunchWave) FallbackLaunchZ = 720.f;
     else if (CurrentMove == EPoyingMoveType::C6_Finisher) FallbackLaunchZ = 380.f;
     else if (CurrentMove == EPoyingMoveType::Sweep || CurrentMove == EPoyingMoveType::Whirl) FallbackLaunchZ = 320.f;
     else if (CurrentMove == EPoyingMoveType::Light6) FallbackLaunchZ = 220.f;
     Req.LaunchVerticalSpeedCm = MoveAsset ? MoveAsset->LaunchVerticalSpeedCm : FallbackLaunchZ;
+    if (CurrentMove == EPoyingMoveType::Lift)
+    {
+        Req.LaunchVerticalSpeedCm = FMath::Max(Req.LaunchVerticalSpeedCm, 680.f);
+    }
+    else if (CurrentMove == EPoyingMoveType::C5_LaunchWave)
+    {
+        Req.LaunchVerticalSpeedCm = FMath::Max(Req.LaunchVerticalSpeedCm, 720.f);
+    }
 
     const bool bFallbackBreaksShield =
         CurrentMove == EPoyingMoveType::Lift ||
@@ -1075,6 +2027,8 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
         }
     }
 
+    Req.PoiseDamage *= CurrentAura.poiseDamageMult;
+
     // Inward crowd pull on normal light hits (N1-N5) so C4/C5/C6 can scoop up the group
     const bool bPullInward = MoveAsset
         ? MoveAsset->bPullsInward
@@ -1091,23 +2045,36 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
         if (DistToPull > 20.f)
         {
             Req.KnockbackDir = ToPullPoint.GetSafeNormal2D();
-            Req.KnockbackSpeedCm = FMath::Min(Req.KnockbackSpeedCm, DistToPull * 2.2f);
+            const float PullScale = CurrentAura.gatherPullMult;
+            Req.KnockbackSpeedCm = FMath::Min(Req.KnockbackSpeedCm * PullScale, DistToPull * 2.2f * PullScale);
         }
         else
         {
             Req.KnockbackSpeedCm = 0.f;
         }
     }
+    else
+    {
+        Req.KnockbackSpeedCm *= CurrentAura.bowlingKnockbackMult;
+    }
 
     if (bDashAttackActive)
     {
         Req.Damage = FMath::Max(1, FMath::RoundToInt(static_cast<float>(Req.Damage) * 1.35f));
     }
+    if (bExFinisherActive)
+    {
+        Req.Damage = FMath::Max(1, FMath::RoundToInt(static_cast<float>(Req.Damage) * 1.45f));
+        Req.bBreaksFrontalShield = true;
+        Req.bHeavyImpact = true;
+        Req.bIgnoreBossPoise = true;
+        Req.PoiseDamage *= 1.45f;
+    }
     if (Req.bHeavyImpact && BoonComp.IsValid())
     {
         Req.Damage = FMath::Max(1, FMath::RoundToInt(static_cast<float>(Req.Damage) * BoonComp->GetHeavyDamageScale()));
     }
-    Req.bIgnoreBossPoise = (CurrentMove == EPoyingMoveType::Musou || CurrentMove == EPoyingMoveType::C6_Finisher);
+    Req.bIgnoreBossPoise = Req.bIgnoreBossPoise || (CurrentMove == EPoyingMoveType::Musou || CurrentMove == EPoyingMoveType::C6_Finisher);
     Req.bSurgePowered = bSurgeActive;
 
     const bool bRiposteHit = (RiposteBuffTimer > 0.f);
@@ -1167,8 +2134,6 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
         }
         if (UWorld* World = GetWorld())
         {
-            const FVector ImpactLoc = Enemy->GetActorLocation() + FVector(0.f, 0.f, 65.f);
-            DrawDebugCircle(World, ImpactLoc, 105.f, 24, FColor(255, 235, 95), false, 0.25f, 0, 4.5f, FVector(1.f, 0.f, 0.f), FVector(0.f, 1.f, 0.f), false);
             DrawDebugString(World, Enemy->GetActorLocation() + FVector(0.f, 0.f, 160.f), TEXT("弹反重击!"), nullptr, FColor(255, 235, 95), 0.95f, true, 1.75f);
         }
     }
@@ -1184,9 +2149,11 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
             }
         }
     }
-    ++ComboCount;
-    ComboTimerRemaining = 3.2f;
-    UpdateComboFeverState();
+    if (CurrentMove == EPoyingMoveType::Lift || CurrentMove == EPoyingMoveType::C5_LaunchWave)
+    {
+        LaunchFollowWindowTimer = 0.70f;
+    }
+    RegisterComboHits(1);
     AddMusou(MoveAsset ? MoveAsset->MusouGainPerHit : (Req.bHeavyImpact ? 13.f : 9.f));
 
     if (CurrentMove == EPoyingMoveType::Musou || CurrentMove == EPoyingMoveType::C6_Finisher)
@@ -1246,9 +2213,7 @@ void UPoyingCombatComponent::TriggerJustDodge()
     JustDodgeSlowMoTimer = 0.38f;
     AddMusou(20.f);
     AddMusou(MaxMusou * 0.18f);
-    ++ComboCount;
-    ComboTimerRemaining = 3.2f;
-    UpdateComboFeverState();
+    RegisterComboHits(1);
     if (UWorld* World = GetWorld())
     {
         if (KillCamRemainingRealSeconds <= 0.f)
@@ -1272,14 +2237,13 @@ void UPoyingCombatComponent::TriggerJustDodge()
 
 void UPoyingCombatComponent::TriggerPerfectParry(const FVector& AttackerLocation)
 {
+    (void)AttackerLocation;
     JustDodgeSurgeTimer = 1.2f;
     RiposteBuffTimer = 2.5f;
     bRiposteConsumedThisSwing = false;
     AddMusou(25.f);
     AddMusou(15.f);
-    ComboCount += 2;
-    ComboTimerRemaining = 3.2f;
-    UpdateComboFeverState();
+    RegisterComboHits(2);
     TriggerCameraFovKick(5.f);
     OnCalloutTriggered.Broadcast(EPoyingCalloutType::Parry, 1.35f);
 
@@ -1397,18 +2361,35 @@ camp::Swing UPoyingCombatComponent::GetSwingDataForMove(EPoyingMoveType InMove, 
     const bool bTwin = (Style == camp::HeroStyle::TwinHalberd);
     switch (InMove)
     {
+    case EPoyingMoveType::Light:
+    case EPoyingMoveType::Return:
+    {
+        camp::Swing Swing = camp::swing(ToCoreMove(InMove), Style);
+        Swing.prep = 0.16f;
+        Swing.active = 0.24f;
+        Swing.recover = 0.34f;
+        return Swing;
+    }
+    case EPoyingMoveType::Chop:
+    {
+        camp::Swing Swing = camp::swing(ToCoreMove(InMove), Style);
+        Swing.prep = 0.18f;
+        Swing.active = 0.26f;
+        Swing.recover = 0.42f;
+        return Swing;
+    }
     case EPoyingMoveType::Light4:
         return bTwin
-            ? camp::Swing{0.052f, 0.095f, 0.14f, -1.40f,  1.40f, 2.45f, 2.0f, 2}
-            : camp::Swing{0.070f, 0.115f, 0.18f, -1.50f,  1.50f, 2.65f, 2.2f, 2};
+            ? camp::Swing{0.16f, 0.24f, 0.34f, -1.40f,  1.40f, 2.45f, 2.0f, 2}
+            : camp::Swing{0.16f, 0.24f, 0.34f, -1.50f,  1.50f, 2.65f, 2.2f, 2};
     case EPoyingMoveType::Light5:
         return bTwin
-            ? camp::Swing{0.055f, 0.100f, 0.15f,  1.55f, -1.55f, 2.55f, 2.2f, 2}
-            : camp::Swing{0.072f, 0.120f, 0.19f,  1.65f, -1.65f, 2.75f, 2.4f, 2};
+            ? camp::Swing{0.16f, 0.24f, 0.34f,  1.55f, -1.55f, 2.55f, 2.2f, 2}
+            : camp::Swing{0.16f, 0.24f, 0.34f,  1.65f, -1.65f, 2.75f, 2.4f, 2};
     case EPoyingMoveType::Light6:
         return bTwin
-            ? camp::Swing{0.105f, 0.120f, 0.22f, -2.00f,  2.00f, 2.95f, 5.8f, 3}
-            : camp::Swing{0.140f, 0.140f, 0.28f, -2.10f,  2.10f, 3.15f, 6.2f, 3};
+            ? camp::Swing{0.18f, 0.26f, 0.42f, -2.00f,  2.00f, 2.95f, 5.8f, 3}
+            : camp::Swing{0.18f, 0.26f, 0.42f, -2.10f,  2.10f, 3.15f, 6.2f, 3};
     case EPoyingMoveType::C3_Rush:
         return bTwin
             ? camp::Swing{0.105f, 0.130f, 0.23f, -1.10f,  1.10f, 2.95f, 5.2f, 3}
@@ -1436,6 +2417,39 @@ bool UPoyingCombatComponent::IsHeavyCommitMove(EPoyingMoveType InMove)
     case EPoyingMoveType::C5_LaunchWave:
     case EPoyingMoveType::C6_Finisher:
     case EPoyingMoveType::AirSlam:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool UPoyingCombatComponent::IsHeavyOrChargeMove(EPoyingMoveType InMove)
+{
+    switch (InMove)
+    {
+    case EPoyingMoveType::Sweep:
+    case EPoyingMoveType::Lift:
+    case EPoyingMoveType::C3_Rush:
+    case EPoyingMoveType::Whirl:
+    case EPoyingMoveType::C5_LaunchWave:
+    case EPoyingMoveType::C6_Finisher:
+    case EPoyingMoveType::AirSlam:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool UPoyingCombatComponent::IsGroundedHeavyWaveMove(EPoyingMoveType InMove)
+{
+    switch (InMove)
+    {
+    case EPoyingMoveType::Sweep:
+    case EPoyingMoveType::Lift:
+    case EPoyingMoveType::C3_Rush:
+    case EPoyingMoveType::Whirl:
+    case EPoyingMoveType::C5_LaunchWave:
+    case EPoyingMoveType::C6_Finisher:
         return true;
     default:
         return false;

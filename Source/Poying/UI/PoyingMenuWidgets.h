@@ -29,6 +29,9 @@ protected:
     void BuildDefaultLayout();
 
     UFUNCTION()
+    void OnStartGrandHulaoPassClicked();
+
+    UFUNCTION()
     void OnStartCampaignClicked();
 
     UFUNCTION()
@@ -39,6 +42,9 @@ protected:
 
     UFUNCTION()
     void OnStartDrillClicked();
+
+    UFUNCTION()
+    void OnStartVfxTestLabClicked();
 
     UFUNCTION()
     void OnQuitClicked();

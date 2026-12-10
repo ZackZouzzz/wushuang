@@ -7,6 +7,7 @@
 #include "PoyingHUDWidget.generated.h"
 
 class APoyingDrillArenaDirector;
+class APoyingHulaoBattlefieldManager;
 class APoyingStageDirector;
 class UBorder;
 class UPoyingMinimapWidget;
@@ -104,6 +105,15 @@ protected:
     TObjectPtr<UTextBlock> ComboText;
 
     UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UBorder> ComboHeatBarContainer;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UProgressBar> ComboHeatBar;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UTextBlock> BladePulsePromptText;
+
+    UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UBorder> BattleFeedBackdrop;
 
     UPROPERTY(meta = (BindWidgetOptional))
@@ -162,6 +172,7 @@ private:
     TWeakObjectPtr<APoyingHeroCharacter> BoundHero;
     TWeakObjectPtr<UPoyingCombatComponent> BoundCombat;
     TWeakObjectPtr<APoyingStageDirector> CachedStageDirector;
+    TWeakObjectPtr<APoyingHulaoBattlefieldManager> CachedHulaoManager;
     TWeakObjectPtr<APoyingDrillArenaDirector> CachedDrillDirector;
 
     float CalloutRemainingSeconds = 0.f;
@@ -171,17 +182,20 @@ private:
     float BossScanAccumulator = 0.15f;
     float DirectorScanAccumulator = 0.25f;
     float ComboRankBounceTimer = 0.f;
+    float BladePulsePopTimer = 0.f;
     float BattleFeedClock = 0.f;
     bool bVitalsInitialized = false;
     bool bActiveBuffsInitialized = false;
     bool bVictoryBannerShown = false;
     bool bObservedBannerCaptured = false;
     bool bWasMusouActive = false;
+    bool bWasBladePulseWindowOpen = false;
     int32 LastDisplayedKO = -1;
     int32 LastKOMilestone = 0;
     int32 LastComboCount = 0;
     int32 LastComboRankTier = 0;
     int32 LastObservedStage = INDEX_NONE;
+    int32 LastObservedHulaoPhase = 0;
     FString CachedVictoryRankLetter;
     FString LastActiveBuffsString;
 };

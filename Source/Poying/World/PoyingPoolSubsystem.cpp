@@ -1,10 +1,13 @@
 #include "World/PoyingPoolSubsystem.h"
 #include "Engine/World.h"
+#include "GameFramework/Pawn.h"
+#include "World/PoyingBladeWaveProjectile.h"
 #include "World/PoyingProjectile.h"
 
 void UPoyingPoolSubsystem::Deinitialize()
 {
     ArrowPool.Reset();
+    BladeWavePool.Reset();
     Super::Deinitialize();
 }
 
@@ -45,6 +48,64 @@ APoyingProjectile* UPoyingPoolSubsystem::SpawnPooledArrow(TSubclassOf<APoyingPro
     return NewArrow;
 }
 
+APoyingBladeWaveProjectile* UPoyingPoolSubsystem::SpawnPooledBladeWave(
+    AActor* InstigatorActor,
+    const FVector& SpawnLocation,
+    const FVector& Direction,
+    float MaxRangeCm,
+    int32 Damage,
+    int32 AuraTier,
+    bool bIsExBurst)
+{
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return nullptr;
+    }
+
+    FVector SafeDir = Direction.GetSafeNormal();
+    if (SafeDir.IsNearlyZero() && InstigatorActor)
+    {
+        SafeDir = InstigatorActor->GetActorForwardVector().GetSafeNormal();
+    }
+    if (SafeDir.IsNearlyZero())
+    {
+        SafeDir = FVector::ForwardVector;
+    }
+
+    for (int32 i = BladeWavePool.Num() - 1; i >= 0; --i)
+    {
+        APoyingBladeWaveProjectile* Candidate = BladeWavePool[i].Get();
+        if (!Candidate)
+        {
+            BladeWavePool.RemoveAtSwap(i);
+            continue;
+        }
+        if (!Candidate->IsActiveWave())
+        {
+            Candidate->ActivateWave(InstigatorActor, SpawnLocation, SafeDir, MaxRangeCm, Damage, AuraTier, bIsExBurst);
+            return Candidate;
+        }
+    }
+
+    FActorSpawnParameters SpawnParams;
+    SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    SpawnParams.Owner = InstigatorActor;
+    SpawnParams.Instigator = Cast<APawn>(InstigatorActor);
+
+    APoyingBladeWaveProjectile* NewWave = World->SpawnActor<APoyingBladeWaveProjectile>(
+        APoyingBladeWaveProjectile::StaticClass(),
+        SpawnLocation,
+        SafeDir.Rotation(),
+        SpawnParams);
+    if (NewWave)
+    {
+        BladeWavePool.Add(NewWave);
+        NewWave->ActivateWave(InstigatorActor, SpawnLocation, SafeDir, MaxRangeCm, Damage, AuraTier, bIsExBurst);
+    }
+    return NewWave;
+}
+
 void UPoyingPoolSubsystem::ClearAllActiveProjectiles()
 {
     for (const TWeakObjectPtr<APoyingProjectile>& Ptr : ArrowPool)
@@ -55,6 +116,20 @@ void UPoyingPoolSubsystem::ClearAllActiveProjectiles()
             {
                 Arrow->DeactivateToPool();
             }
+        }
+    }
+
+    for (int32 i = BladeWavePool.Num() - 1; i >= 0; --i)
+    {
+        APoyingBladeWaveProjectile* Wave = BladeWavePool[i].Get();
+        if (!Wave)
+        {
+            BladeWavePool.RemoveAtSwap(i);
+            continue;
+        }
+        if (Wave->IsActiveWave())
+        {
+            Wave->DeactivateWave();
         }
     }
 }

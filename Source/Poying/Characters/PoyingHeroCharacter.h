@@ -19,6 +19,7 @@ class UPoyingAudioComponent;
 class UPoyingVfxComponent;
 class UPoyingWeaponDataAsset;
 class UPoyingPauseSettingsWidget;
+class UPoyingVfxDebugWidget;
 
 UENUM(BlueprintType)
 enum class EPoyingWeaponStyle : uint8
@@ -38,6 +39,7 @@ public:
     APoyingHeroCharacter();
 
     virtual void Tick(float DeltaSeconds) override;
+    virtual void Landed(const FHitResult& Hit) override;
     virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
@@ -88,6 +90,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Poying|Mount")
     void ToggleMount();
 
+    UFUNCTION(BlueprintCallable, Category = "Poying|VFX")
+    void ToggleVfxDebugPanel();
+
     UFUNCTION(BlueprintPure, Category = "Poying|Mount")
     bool IsMounted() const { return bIsMounted; }
 
@@ -101,7 +106,10 @@ protected:
     void HandleLook(const FInputActionValue& Value);
     void HandleLightAttack();
     void HandleHeavyAttack();
+    void PerformMidAirHoverSlash();
     void TriggerAirborneJumpCleave();
+    void ResetAirborneJuggleState();
+    void HandleJump();
     void HandleDodge();
     void HandleGuard();
     void HandleMusou();
@@ -202,6 +210,9 @@ protected:
     TObjectPtr<UAnimSequence> IdleAnim;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> WalkAnim;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
     TObjectPtr<UAnimSequence> RunAnim;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
@@ -277,6 +288,12 @@ protected:
     TObjectPtr<UInputAction> PauseAction;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Movement")
+    float WalkSpeedCm = 265.f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Movement")
+    float SprintSpeedCm = 600.f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Movement")
     float GuandaoMoveSpeedCm = 400.f;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Movement")
@@ -321,16 +338,28 @@ protected:
 private:
     TWeakObjectPtr<AActor> HardLockTarget;
     TWeakObjectPtr<UPoyingPauseSettingsWidget> ActivePauseWidget;
+    TWeakObjectPtr<UPoyingVfxDebugWidget> ActiveVfxDebugWidget;
     TWeakObjectPtr<UAnimSequence> ActivePlayedAnim;
     UPROPERTY(Transient)
     TObjectPtr<UAnimSequence> LastCombatAnim;
     EPoyingMoveType LastAnimMove = EPoyingMoveType::Idle;
     float AttackFollowThroughTimer = 0.f;
+    float LastCombatAnimPlayRate = 1.0f;
+    bool bAirPlungeActive = false;
     float AirPlungeAnimTimer = 0.f;
+    float AirHoverTimer = 0.f;
+    float AirSlashAnimTimer = 0.f;
+    float AirWeaponPoseTimer = 0.f;
+    int32 AirComboStep = 0;
+    uint64 LastJumpHandledFrame = 0;
+    uint64 LastDodgeHandledFrame = 0;
     float HurtInvulnRemaining = 0.f;
     float HitReactAnimTimer = 0.f;
     float ValorBuffTimer = 0.f;
     float BaseMoveSpeedCm = 400.f;
+    bool bSprintToggled = false;
+    bool bIsSprinting = false;
+    float ShiftHoldDuration = 0.f;
     float FeverAuraDrawTimer = 0.06f;
 
     float CachedSkelMeshBaseZ = -88.f;

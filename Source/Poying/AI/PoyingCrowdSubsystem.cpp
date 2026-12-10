@@ -147,8 +147,10 @@ FVector UPoyingCrowdSubsystem::ComputeOrbitMoveTarget(const APoyingEnemyCharacte
 
 void UPoyingCrowdSubsystem::UpdateCrowdPerformanceBudgets(const FVector& HeroLocation)
 {
-    constexpr double NearRadiusSq = 1500.0 * 1500.0;
-    constexpr double MidRadiusSq = 4000.0 * 4000.0;
+    // 4-tier 800m grand battlefield crowd budgeting (600m x 800m Hulao Pass, 200-500 soldiers)
+    constexpr double Tier0RadiusSq = 2500.0 * 2500.0;   // 0..25m
+    constexpr double Tier1RadiusSq = 7000.0 * 7000.0;   // 25..70m
+    constexpr double Tier2RadiusSq = 16000.0 * 16000.0; // 70..160m (160m+ = Tier 3 ultra-dormant)
 
     for (const TWeakObjectPtr<APoyingEnemyCharacter>& Ptr : RegisteredEnemies)
     {
@@ -164,43 +166,64 @@ void UPoyingCrowdSubsystem::UpdateCrowdPerformanceBudgets(const FVector& HeroLoc
         const double DistSq = FVector::DistSquared2D(HeroLocation, Enemy->GetActorLocation());
         const bool bIsBoss = (Enemy->GetEnemyKind() == EPoyingEnemyKind::General || Enemy->GetEnemyKind() == EPoyingEnemyKind::Captain);
 
-        if (bIsBoss || DistSq <= NearRadiusSq)
+        if (bIsBoss || DistSq <= Tier0RadiusSq)
         {
+            // Tier 0 (0..25m): Full tick (0.0f), dynamic shadows ON, full skeletal animation
             if (AIController)
             {
-                AIController->SetActorTickInterval(0.f);
+                AIController->SetActorTickInterval(0.0f);
             }
-            Enemy->SetActorTickInterval(0.f);
+            Enemy->SetActorTickInterval(0.0f);
             if (SkelMesh)
             {
-                SkelMesh->SetComponentTickInterval(0.f);
+                SkelMesh->SetComponentTickInterval(0.0f);
                 SkelMesh->SetCastShadow(true);
+                SkelMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
             }
         }
-        else if (DistSq <= MidRadiusSq)
+        else if (DistSq <= Tier1RadiusSq)
         {
+            // Tier 1 (25..70m): Throttled AI/actor tick (0.05f = 20Hz), cast dynamic shadows OFF
             if (AIController)
             {
-                AIController->SetActorTickInterval(0.066f); // 15 Hz AI tick (15m~40m)
+                AIController->SetActorTickInterval(0.05f);
             }
-            Enemy->SetActorTickInterval(0.05f); // 20 Hz actor tick
+            Enemy->SetActorTickInterval(0.05f);
             if (SkelMesh)
             {
                 SkelMesh->SetComponentTickInterval(0.05f);
                 SkelMesh->SetCastShadow(false);
+                SkelMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPose;
+            }
+        }
+        else if (DistSq <= Tier2RadiusSq)
+        {
+            // Tier 2 (70..160m): Low-frequency AI/actor tick (0.16f = ~6Hz), OnlyTickPoseWhenRendered, shadows OFF
+            if (AIController)
+            {
+                AIController->SetActorTickInterval(0.16f);
+            }
+            Enemy->SetActorTickInterval(0.16f);
+            if (SkelMesh)
+            {
+                SkelMesh->SetComponentTickInterval(0.16f);
+                SkelMesh->SetCastShadow(false);
+                SkelMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
             }
         }
         else
         {
+            // Tier 3 (160m+): Ultra-dormant distant tick (0.50f = 2Hz), shadows OFF, instant wake-up within 160m
             if (AIController)
             {
-                AIController->SetActorTickInterval(0.25f); // 4 Hz AI tick (>40m)
+                AIController->SetActorTickInterval(0.50f);
             }
-            Enemy->SetActorTickInterval(0.15f);
+            Enemy->SetActorTickInterval(0.50f);
             if (SkelMesh)
             {
-                SkelMesh->SetComponentTickInterval(0.15f);
+                SkelMesh->SetComponentTickInterval(0.50f);
                 SkelMesh->SetCastShadow(false);
+                SkelMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
             }
         }
     }

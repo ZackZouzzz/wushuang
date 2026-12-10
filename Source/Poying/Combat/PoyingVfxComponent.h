@@ -3,10 +3,16 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Combat/PoyingCombatComponent.h"
+#include "Combat/PoyingVfxPoolSubsystem.h"
 #include "Data/PoyingMoveDataAsset.h"
+#include "Data/PoyingVfxDataAsset.h"
 #include "PoyingVfxComponent.generated.h"
 
+class UMaterialInstanceDynamic;
+class UMaterialInterface;
 class UNiagaraSystem;
+class UPrimitiveComponent;
+class UProceduralMeshComponent;
 
 UCLASS(ClassGroup = (Poying), meta = (BlueprintSpawnableComponent))
 class POYING_API UPoyingVfxComponent : public UActorComponent
@@ -20,6 +26,30 @@ public:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
+    UFUNCTION(BlueprintCallable, Category = "Poying|VFX")
+    void StartWeaponTrail(EPoyingMoveType MoveType);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|VFX")
+    void StopWeaponTrail();
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|VFX")
+    void SpawnMoveSlashArc(EPoyingMoveType MoveType);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|VFX")
+    void PreviewMoveVfx(EPoyingMoveType MoveType);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|VFX")
+    void CancelAllOwnerVfx();
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|VFX|Debug")
+    void SetDebugOverrides(const FPoyingVfxDebugOverrides& NewOverrides);
+
+    UFUNCTION(BlueprintPure, Category = "Poying|VFX|Debug")
+    FPoyingVfxDebugOverrides GetDebugOverrides() const { return DebugOverrides; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|VFX")
+    FPoyingSlashArcSpec ResolveMoveSpec(EPoyingMoveType MoveType) const;
+
 protected:
     UFUNCTION()
     void HandleHitConfirmed(AActor* Target, int32 Damage, bool bBlocked);
@@ -29,6 +59,12 @@ protected:
 
     UFUNCTION()
     void HandleSwingStarted(EPoyingMoveType MoveType);
+
+    UFUNCTION()
+    void HandleBladePulseWindowChanged(bool bWindowOpen);
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|VFX")
+    TObjectPtr<UPoyingVfxDataAsset> VfxDataAsset;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|VFX")
     TObjectPtr<UNiagaraSystem> HitSparkFX;
@@ -42,29 +78,56 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|VFX")
     TObjectPtr<UNiagaraSystem> ExplosionFX;
 
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|VFX")
-    bool bEnableDebugFallbackVfx = true;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Poying|VFX")
+    EPoyingVfxQualityTier QualityTier = EPoyingVfxQualityTier::Hero;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UProceduralMeshComponent> WeaponTrailMesh;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> WeaponTrailMID;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInterface> CachedSlashArcMaterial;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInterface> CachedShockwaveMaterial;
 
 private:
-    struct FExpandingRing
+    struct FWeaponTrailSample
     {
-        FVector Center = FVector::ZeroVector;
-        float StartRadius = 30.f;
-        float EndRadius = 280.f;
-        float Elapsed = 0.f;
-        float Duration = 0.25f;
-        float Thickness = 4.f;
-        int32 Segments = 32;
-        FColor Color = FColor::Yellow;
+        FVector RootPos = FVector::ZeroVector;
+        FVector TipPos = FVector::ZeroVector;
     };
 
-    void SpawnSparkBurst(const FVector& Origin, int32 RayCount, float MinLength, float MaxLength, float Duration, const FColor& PrimaryColor, const FColor& SecondaryColor, float CoreRadius) const;
-    void SpawnGroundSparkRays(const FVector& FeetOrigin, int32 RayCount, float Length, float Duration, const FColor& PrimaryColor, const FColor& SecondaryColor) const;
-    void QueueExpandingRing(const FVector& Center, float StartRadius, float EndRadius, float Duration, const FColor& Color, float Thickness, int32 Segments = 32);
+    static constexpr int32 MaxTrailSamples = 12;
+
+    void InitializeWeaponTrailMesh();
+    void ResolveVfxAssets();
+    UPrimitiveComponent* ResolveWeaponMeshComponent();
+    bool SampleWeaponBladeSockets(FVector& OutRoot, FVector& OutTip);
+    void PushTrailSample(const FVector& RootPos, const FVector& TipPos);
+    void RebuildWeaponTrailMesh();
+    void ClearWeaponTrailImmediate();
+    void UpdateTrailMaterialParams(float OpacityAlpha);
     FVector GetOwnerFeetLocation() const;
+    EPoyingVfxQualityTier ResolveOwnerQualityTier() const;
 
     TWeakObjectPtr<UPoyingCombatComponent> CombatComp;
-    TArray<FExpandingRing> ActiveRings;
+    TWeakObjectPtr<UPrimitiveComponent> CachedWeaponMesh;
+
+    FPoyingVfxDebugOverrides DebugOverrides;
+    FPoyingSlashArcSpec ActiveTrailSpec;
+
+    FWeaponTrailSample TrailRingBuffer[MaxTrailSamples];
+    int32 TrailHeadIndex = 0;
+    int32 TrailSampleCount = 0;
+
+    bool bWeaponTrailActive = false;
+    bool bWeaponTrailFadingOut = false;
+    float TrailActiveRemainingSec = 0.f;
+    float TrailFadeAlpha = 0.f;
+
     FVector LastImpactLocation = FVector::ZeroVector;
     double LastImpactTimeSeconds = -10.0;
 };

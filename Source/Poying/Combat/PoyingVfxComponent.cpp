@@ -1,11 +1,65 @@
 #include "Combat/PoyingVfxComponent.h"
+#include "Characters/PoyingCharacterBase.h"
+#include "Combat/PoyingSlashArcActor.h"
 #include "Components/CapsuleComponent.h"
-#include "DrawDebugHelpers.h"
+#include "Components/PrimitiveComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/Character.h"
+#include "GameFramework/Pawn.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
+#include "ProceduralMeshComponent.h"
+
+namespace
+{
+    constexpr const TCHAR* DefaultGuanYuVfxAssetPath = TEXT("/Game/Poying/VFX/Data/DA_VFX_GuanYu_Guandao.DA_VFX_GuanYu_Guandao");
+    constexpr const TCHAR* DefaultSlashArcMaterialPath = TEXT("/Game/Poying/VFX/Materials/M_Poying_SlashArc_Master.M_Poying_SlashArc_Master");
+    constexpr const TCHAR* DefaultShockwaveMaterialPath = TEXT("/Game/Poying/VFX/Materials/M_Poying_Shockwave_Master.M_Poying_Shockwave_Master");
+    constexpr const TCHAR* FallbackEngineMaterialPath = TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial");
+
+    static const FName SocketBladeRootUpper(TEXT("BladeRoot"));
+    static const FName SocketBladeTipUpper(TEXT("BladeTip"));
+    static const FName SocketBladeRootLower(TEXT("blade_root"));
+    static const FName SocketBladeTipLower(TEXT("blade_tip"));
+
+    static const FName TrailParamArcSweepHead(TEXT("ArcSweepHeadParam"));
+    static const FName TrailParamArcSweepTail(TEXT("ArcSweepTailParam"));
+    static const FName TrailParamDissolve(TEXT("DissolveProgressParam"));
+    static const FName TrailParamOpacity(TEXT("OpacityParam"));
+    static const FName TrailParamBodyColor(TEXT("BodyColorParam"));
+    static const FName TrailParamEdgeColor(TEXT("EdgeColorParam"));
+    static const FName TrailParamHighlightColor(TEXT("HighlightColorParam"));
+    static const FName TrailParamEmissive(TEXT("EmissiveIntensityParam"));
+    static const FName TrailParamEnableBody(TEXT("EnableBodyLayer"));
+    static const FName TrailParamEnableEdge(TEXT("EnableEdgeLayer"));
+    static const FName TrailParamEnableHighlight(TEXT("EnableHighlightLayer"));
+    static const FName TrailParamEnableNoise(TEXT("EnableNoiseLayer"));
+
+    void ResolveAuraPaletteLinear(int32 AuraTier, FLinearColor& OutPrimary, FLinearColor& OutCore)
+    {
+        if (AuraTier >= 4)
+        {
+            OutPrimary = FLinearColor(0.75f, 0.36f, 1.0f, 1.f);
+            OutCore = FLinearColor(1.0f, 0.88f, 0.32f, 1.f);
+        }
+        else if (AuraTier == 3)
+        {
+            OutPrimary = FLinearColor(1.0f, 0.32f, 0.12f, 1.f);
+            OutCore = FLinearColor(1.0f, 0.82f, 0.25f, 1.f);
+        }
+        else
+        {
+            // Default Guan Yu Green Dragon Azure-Cyan & Gold
+            OutPrimary = FLinearColor(0.08f, 0.86f, 0.78f, 1.f);
+            OutCore = FLinearColor(1.0f, 0.82f, 0.26f, 1.f);
+        }
+    }
+}
 
 UPoyingVfxComponent::UPoyingVfxComponent()
 {
@@ -17,198 +71,735 @@ void UPoyingVfxComponent::BeginPlay()
 {
     Super::BeginPlay();
 
+    ResolveVfxAssets();
+    InitializeWeaponTrailMesh();
+
     if (AActor* Owner = GetOwner())
     {
+        QualityTier = ResolveOwnerQualityTier();
         CombatComp = Owner->FindComponentByClass<UPoyingCombatComponent>();
         if (CombatComp.IsValid())
         {
             CombatComp->OnHitConfirmed.AddDynamic(this, &UPoyingVfxComponent::HandleHitConfirmed);
             CombatComp->OnCalloutTriggered.AddDynamic(this, &UPoyingVfxComponent::HandleCalloutTriggered);
             CombatComp->OnSwingStarted.AddDynamic(this, &UPoyingVfxComponent::HandleSwingStarted);
+            CombatComp->OnBladePulseWindowChanged.AddDynamic(this, &UPoyingVfxComponent::HandleBladePulseWindowChanged);
         }
     }
 }
 
 void UPoyingVfxComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+    CancelAllOwnerVfx();
+
     if (CombatComp.IsValid())
     {
         CombatComp->OnHitConfirmed.RemoveDynamic(this, &UPoyingVfxComponent::HandleHitConfirmed);
         CombatComp->OnCalloutTriggered.RemoveDynamic(this, &UPoyingVfxComponent::HandleCalloutTriggered);
         CombatComp->OnSwingStarted.RemoveDynamic(this, &UPoyingVfxComponent::HandleSwingStarted);
+        CombatComp->OnBladePulseWindowChanged.RemoveDynamic(this, &UPoyingVfxComponent::HandleBladePulseWindowChanged);
     }
 
-    ActiveRings.Reset();
+    if (WeaponTrailMesh)
+    {
+        WeaponTrailMesh->DestroyComponent();
+        WeaponTrailMesh = nullptr;
+    }
+
     Super::EndPlay(EndPlayReason);
+}
+
+void UPoyingVfxComponent::ResolveVfxAssets()
+{
+    if (!VfxDataAsset)
+    {
+        VfxDataAsset = LoadObject<UPoyingVfxDataAsset>(nullptr, DefaultGuanYuVfxAssetPath);
+    }
+
+    if (VfxDataAsset)
+    {
+        if (!VfxDataAsset->SlashArcMasterMaterial.IsNull())
+        {
+            CachedSlashArcMaterial = VfxDataAsset->SlashArcMasterMaterial.LoadSynchronous();
+        }
+        if (!VfxDataAsset->ShockwaveMasterMaterial.IsNull())
+        {
+            CachedShockwaveMaterial = VfxDataAsset->ShockwaveMasterMaterial.LoadSynchronous();
+        }
+    }
+
+    if (!CachedSlashArcMaterial)
+    {
+        CachedSlashArcMaterial = LoadObject<UMaterialInterface>(nullptr, DefaultSlashArcMaterialPath);
+    }
+    if (!CachedShockwaveMaterial)
+    {
+        CachedShockwaveMaterial = LoadObject<UMaterialInterface>(nullptr, DefaultShockwaveMaterialPath);
+    }
+}
+
+void UPoyingVfxComponent::InitializeWeaponTrailMesh()
+{
+    AActor* Owner = GetOwner();
+    if (!Owner || WeaponTrailMesh)
+    {
+        return;
+    }
+
+    WeaponTrailMesh = NewObject<UProceduralMeshComponent>(Owner, TEXT("PoyingWeaponTrailMesh"));
+    if (!WeaponTrailMesh)
+    {
+        return;
+    }
+
+    // Use absolute world transform so sampled world blade root/tip coordinates render without double-transforming
+    WeaponTrailMesh->SetUsingAbsoluteLocation(true);
+    WeaponTrailMesh->SetUsingAbsoluteRotation(true);
+    WeaponTrailMesh->SetUsingAbsoluteScale(true);
+    WeaponTrailMesh->SetWorldTransform(FTransform::Identity);
+    WeaponTrailMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    WeaponTrailMesh->SetGenerateOverlapEvents(false);
+    WeaponTrailMesh->SetCastShadow(false);
+    WeaponTrailMesh->bCastDynamicShadow = false;
+    WeaponTrailMesh->bReceivesDecals = false;
+    WeaponTrailMesh->bUseAsyncCooking = false;
+    WeaponTrailMesh->SetVisibility(false);
+
+    if (USceneComponent* RootComp = Owner->GetRootComponent())
+    {
+        WeaponTrailMesh->SetupAttachment(RootComp);
+    }
+    WeaponTrailMesh->RegisterComponent();
+
+    UMaterialInterface* BaseMat = CachedSlashArcMaterial.Get();
+    if (!BaseMat)
+    {
+        BaseMat = LoadObject<UMaterialInterface>(nullptr, FallbackEngineMaterialPath);
+    }
+    if (BaseMat)
+    {
+        WeaponTrailMID = UMaterialInstanceDynamic::Create(BaseMat, this);
+        if (WeaponTrailMID)
+        {
+            WeaponTrailMesh->SetMaterial(0, WeaponTrailMID);
+        }
+    }
+}
+
+UPrimitiveComponent* UPoyingVfxComponent::ResolveWeaponMeshComponent()
+{
+    if (CachedWeaponMesh.IsValid())
+    {
+        return CachedWeaponMesh.Get();
+    }
+
+    AActor* Owner = GetOwner();
+    if (!Owner)
+    {
+        return nullptr;
+    }
+
+    TArray<UStaticMeshComponent*> StaticMeshes;
+    Owner->GetComponents<UStaticMeshComponent>(StaticMeshes);
+    for (UStaticMeshComponent* StaticComp : StaticMeshes)
+    {
+        if (StaticComp && StaticComp->GetName().Contains(TEXT("PrimaryWeaponMesh")))
+        {
+            CachedWeaponMesh = StaticComp;
+            return StaticComp;
+        }
+    }
+
+    if (const ACharacter* CharOwner = Cast<ACharacter>(Owner))
+    {
+        if (USkeletalMeshComponent* SkelMesh = CharOwner->GetMesh())
+        {
+            CachedWeaponMesh = SkelMesh;
+            return SkelMesh;
+        }
+    }
+
+    return nullptr;
+}
+
+bool UPoyingVfxComponent::SampleWeaponBladeSockets(FVector& OutRoot, FVector& OutTip)
+{
+    UPrimitiveComponent* WeaponMesh = ResolveWeaponMeshComponent();
+    if (!WeaponMesh)
+    {
+        return false;
+    }
+
+    bool bFoundRoot = false;
+    bool bFoundTip = false;
+
+    if (WeaponMesh->DoesSocketExist(SocketBladeRootUpper))
+    {
+        OutRoot = WeaponMesh->GetSocketLocation(SocketBladeRootUpper);
+        bFoundRoot = true;
+    }
+    else if (WeaponMesh->DoesSocketExist(SocketBladeRootLower))
+    {
+        OutRoot = WeaponMesh->GetSocketLocation(SocketBladeRootLower);
+        bFoundRoot = true;
+    }
+
+    if (WeaponMesh->DoesSocketExist(SocketBladeTipUpper))
+    {
+        OutTip = WeaponMesh->GetSocketLocation(SocketBladeTipUpper);
+        bFoundTip = true;
+    }
+    else if (WeaponMesh->DoesSocketExist(SocketBladeTipLower))
+    {
+        OutTip = WeaponMesh->GetSocketLocation(SocketBladeTipLower);
+        bFoundTip = true;
+    }
+
+    if (!bFoundRoot || !bFoundTip)
+    {
+        // Clean geometric fallback along the weapon mesh's longest local axis
+        const FTransform MeshTransform = WeaponMesh->GetComponentTransform();
+        const FBoxSphereBounds LocalBounds = WeaponMesh->CalcLocalBounds();
+        const FVector Extent = LocalBounds.BoxExtent;
+
+        FVector LocalAxis = FVector::UpVector;
+        float HalfLen = FMath::Max(Extent.Z, 70.f);
+        if (Extent.X >= Extent.Y && Extent.X >= Extent.Z)
+        {
+            LocalAxis = FVector::ForwardVector;
+            HalfLen = FMath::Max(Extent.X, 70.f);
+        }
+        else if (Extent.Y >= Extent.X && Extent.Y >= Extent.Z)
+        {
+            LocalAxis = FVector::RightVector;
+            HalfLen = FMath::Max(Extent.Y, 70.f);
+        }
+
+        const FVector CenterLocal = LocalBounds.Origin;
+        if (!bFoundRoot)
+        {
+            OutRoot = MeshTransform.TransformPosition(CenterLocal + LocalAxis * (HalfLen * 0.15f));
+        }
+        if (!bFoundTip)
+        {
+            OutTip = MeshTransform.TransformPosition(CenterLocal + LocalAxis * (HalfLen * 1.05f));
+        }
+    }
+
+    return true;
+}
+
+void UPoyingVfxComponent::PushTrailSample(const FVector& RootPos, const FVector& TipPos)
+{
+    TrailRingBuffer[TrailHeadIndex].RootPos = RootPos;
+    TrailRingBuffer[TrailHeadIndex].TipPos = TipPos;
+    TrailHeadIndex = (TrailHeadIndex + 1) % MaxTrailSamples;
+    TrailSampleCount = FMath::Min(TrailSampleCount + 1, MaxTrailSamples);
+}
+
+void UPoyingVfxComponent::RebuildWeaponTrailMesh()
+{
+    if (!WeaponTrailMesh || TrailSampleCount < 2)
+    {
+        return;
+    }
+
+    const int32 Count = TrailSampleCount;
+    const int32 OldestIndex = (TrailHeadIndex - Count + MaxTrailSamples) % MaxTrailSamples;
+
+    TArray<FVector> Vertices;
+    TArray<int32> Triangles;
+    TArray<FVector> Normals;
+    TArray<FVector2D> UVs;
+    TArray<FLinearColor> VertexColors;
+    TArray<FProcMeshTangent> Tangents;
+
+    Vertices.Reserve(Count * 2);
+    Normals.Reserve(Count * 2);
+    UVs.Reserve(Count * 2);
+    VertexColors.Reserve(Count * 2);
+    Tangents.Reserve(Count * 2);
+    Triangles.Reserve((Count - 1) * 6);
+
+    for (int32 i = 0; i < Count; ++i)
+    {
+        const int32 RingIdx = (OldestIndex + i) % MaxTrailSamples;
+        const FWeaponTrailSample& Sample = TrailRingBuffer[RingIdx];
+        const float U = static_cast<float>(i) / static_cast<float>(Count - 1);
+
+        FVector SweepDir = FVector::ForwardVector;
+        if (i + 1 < Count)
+        {
+            const int32 NextIdx = (OldestIndex + i + 1) % MaxTrailSamples;
+            SweepDir = (TrailRingBuffer[NextIdx].TipPos - Sample.TipPos).GetSafeNormal(KINDA_SMALL_NUMBER, FVector::ForwardVector);
+        }
+        else if (i > 0)
+        {
+            const int32 PrevIdx = (OldestIndex + i - 1) % MaxTrailSamples;
+            SweepDir = (Sample.TipPos - TrailRingBuffer[PrevIdx].TipPos).GetSafeNormal(KINDA_SMALL_NUMBER, FVector::ForwardVector);
+        }
+
+        const FVector BladeDir = (Sample.TipPos - Sample.RootPos).GetSafeNormal(KINDA_SMALL_NUMBER, FVector::UpVector);
+        const FVector RibbonNormal = FVector::CrossProduct(SweepDir, BladeDir).GetSafeNormal(KINDA_SMALL_NUMBER, FVector::UpVector);
+        const FProcMeshTangent ProcTan(SweepDir, false);
+
+        Vertices.Add(Sample.RootPos);
+        Vertices.Add(Sample.TipPos);
+
+        Normals.Add(RibbonNormal);
+        Normals.Add(RibbonNormal);
+
+        UVs.Add(FVector2D(U, 0.f));
+        UVs.Add(FVector2D(U, 1.f));
+
+        const float AlphaU = FMath::Pow(U, 0.7f) * TrailFadeAlpha;
+        VertexColors.Add(FLinearColor(ActiveTrailSpec.BodyColor.R, ActiveTrailSpec.BodyColor.G, ActiveTrailSpec.BodyColor.B, AlphaU * 0.45f));
+        VertexColors.Add(FLinearColor(ActiveTrailSpec.EdgeColor.R, ActiveTrailSpec.EdgeColor.G, ActiveTrailSpec.EdgeColor.B, AlphaU));
+
+        Tangents.Add(ProcTan);
+        Tangents.Add(ProcTan);
+
+        if (i + 1 < Count)
+        {
+            const int32 Base0 = i * 2;
+            const int32 Base1 = (i + 1) * 2;
+
+            Triangles.Add(Base0 + 0);
+            Triangles.Add(Base1 + 0);
+            Triangles.Add(Base1 + 1);
+
+            Triangles.Add(Base0 + 0);
+            Triangles.Add(Base1 + 1);
+            Triangles.Add(Base0 + 1);
+        }
+    }
+
+    WeaponTrailMesh->ClearAllMeshSections();
+    WeaponTrailMesh->CreateMeshSection_LinearColor(0, Vertices, Triangles, Normals, UVs, VertexColors, Tangents, false);
+    WeaponTrailMesh->SetVisibility(true);
+}
+
+void UPoyingVfxComponent::ClearWeaponTrailImmediate()
+{
+    bWeaponTrailActive = false;
+    bWeaponTrailFadingOut = false;
+    TrailActiveRemainingSec = 0.f;
+    TrailFadeAlpha = 0.f;
+    TrailHeadIndex = 0;
+    TrailSampleCount = 0;
+
+    if (WeaponTrailMesh)
+    {
+        WeaponTrailMesh->ClearAllMeshSections();
+        WeaponTrailMesh->SetVisibility(false);
+    }
+
+    SetComponentTickEnabled(false);
+}
+
+void UPoyingVfxComponent::UpdateTrailMaterialParams(float OpacityAlpha)
+{
+    if (!WeaponTrailMID)
+    {
+        return;
+    }
+
+    const float Emissive = (DebugOverrides.bOverrideEnabled && DebugOverrides.EmissiveOverride > KINDA_SMALL_NUMBER)
+        ? DebugOverrides.EmissiveOverride
+        : ActiveTrailSpec.EmissiveIntensity * 0.85f;
+
+    WeaponTrailMID->SetVectorParameterValue(TrailParamBodyColor, ActiveTrailSpec.BodyColor);
+    WeaponTrailMID->SetVectorParameterValue(TrailParamEdgeColor, ActiveTrailSpec.EdgeColor);
+    WeaponTrailMID->SetVectorParameterValue(TrailParamHighlightColor, ActiveTrailSpec.HighlightColor);
+    WeaponTrailMID->SetScalarParameterValue(TrailParamEmissive, Emissive);
+    WeaponTrailMID->SetScalarParameterValue(TrailParamArcSweepHead, 1.15f);
+    WeaponTrailMID->SetScalarParameterValue(TrailParamArcSweepTail, 0.0f);
+    WeaponTrailMID->SetScalarParameterValue(TrailParamDissolve, 1.f - FMath::Clamp(OpacityAlpha, 0.f, 1.f));
+    WeaponTrailMID->SetScalarParameterValue(TrailParamOpacity, FMath::Clamp(OpacityAlpha, 0.f, 1.f));
+
+    const bool bUseLayerToggles = DebugOverrides.bOverrideEnabled;
+    WeaponTrailMID->SetScalarParameterValue(TrailParamEnableBody, (!bUseLayerToggles || DebugOverrides.bShowBodyLayer) ? 1.f : 0.f);
+    WeaponTrailMID->SetScalarParameterValue(TrailParamEnableEdge, (!bUseLayerToggles || DebugOverrides.bShowEdgeLayer) ? 1.f : 0.f);
+    WeaponTrailMID->SetScalarParameterValue(TrailParamEnableHighlight, (!bUseLayerToggles || DebugOverrides.bShowHighlightLayer) ? 1.f : 0.f);
+    WeaponTrailMID->SetScalarParameterValue(TrailParamEnableNoise, (!bUseLayerToggles || DebugOverrides.bShowNoiseLayer) ? 1.f : 0.f);
 }
 
 void UPoyingVfxComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-    UWorld* World = GetWorld();
-    if (!World || ActiveRings.IsEmpty())
+    if (const APoyingCharacterBase* CharOwner = Cast<APoyingCharacterBase>(GetOwner()))
+    {
+        if (!CharOwner->IsAlive())
+        {
+            CancelAllOwnerVfx();
+            return;
+        }
+    }
+
+    if (!bWeaponTrailActive && !bWeaponTrailFadingOut)
     {
         SetComponentTickEnabled(false);
         return;
     }
 
-    const float FrameLifeTime = FMath::Max(DeltaTime * 1.35f, 0.02f);
-
-    for (int32 Index = ActiveRings.Num() - 1; Index >= 0; --Index)
+    if (bWeaponTrailActive)
     {
-        FExpandingRing& Ring = ActiveRings[Index];
-        Ring.Elapsed += DeltaTime;
-
-        const float Alpha = Ring.Duration > KINDA_SMALL_NUMBER
-            ? FMath::Clamp(Ring.Elapsed / Ring.Duration, 0.f, 1.f)
-            : 1.f;
-        const float EasedAlpha = FMath::InterpEaseOut(0.f, 1.f, Alpha, 2.2f);
-        const float CurrentRadius = FMath::Lerp(Ring.StartRadius, Ring.EndRadius, EasedAlpha);
-        const float CurrentThickness = FMath::Lerp(Ring.Thickness, FMath::Max(0.8f, Ring.Thickness * 0.45f), Alpha);
-
-        DrawDebugCircle(
-            World,
-            Ring.Center,
-            CurrentRadius,
-            Ring.Segments,
-            Ring.Color,
-            false,
-            FrameLifeTime,
-            0,
-            CurrentThickness,
-            FVector::ForwardVector,
-            FVector::RightVector,
-            false);
-
-        if (Ring.Elapsed >= Ring.Duration)
+        FVector CurRoot = FVector::ZeroVector;
+        FVector CurTip = FVector::ZeroVector;
+        if (SampleWeaponBladeSockets(CurRoot, CurTip))
         {
-            ActiveRings.RemoveAtSwap(Index);
+            PushTrailSample(CurRoot, CurTip);
+        }
+
+        TrailFadeAlpha = FMath::Min(TrailFadeAlpha + DeltaTime * 10.f, 1.f);
+        TrailActiveRemainingSec -= DeltaTime;
+        if (TrailActiveRemainingSec <= 0.f)
+        {
+            StopWeaponTrail();
+        }
+    }
+    else if (bWeaponTrailFadingOut)
+    {
+        TrailFadeAlpha -= DeltaTime * 6.5f;
+        if (TrailFadeAlpha <= 0.f)
+        {
+            ClearWeaponTrailImmediate();
+            return;
         }
     }
 
-    if (ActiveRings.IsEmpty())
+    UpdateTrailMaterialParams(TrailFadeAlpha);
+    RebuildWeaponTrailMesh();
+}
+
+void UPoyingVfxComponent::StartWeaponTrail(EPoyingMoveType MoveType)
+{
+    ActiveTrailSpec = ResolveMoveSpec(MoveType);
+    TrailHeadIndex = 0;
+    TrailSampleCount = 0;
+    bWeaponTrailActive = true;
+    bWeaponTrailFadingOut = false;
+    TrailFadeAlpha = 0.85f;
+    TrailActiveRemainingSec = FMath::Max(ActiveTrailSpec.LifetimeSec * 0.95f, 0.16f);
+
+    FVector InitialRoot = FVector::ZeroVector;
+    FVector InitialTip = FVector::ZeroVector;
+    if (SampleWeaponBladeSockets(InitialRoot, InitialTip))
     {
-        SetComponentTickEnabled(false);
+        PushTrailSample(InitialRoot, InitialTip);
     }
+
+    UpdateTrailMaterialParams(TrailFadeAlpha);
+    SetComponentTickEnabled(true);
+}
+
+void UPoyingVfxComponent::StopWeaponTrail()
+{
+    if (!bWeaponTrailActive && !bWeaponTrailFadingOut)
+    {
+        return;
+    }
+
+    bWeaponTrailActive = false;
+    bWeaponTrailFadingOut = true;
+    SetComponentTickEnabled(true);
+}
+
+void UPoyingVfxComponent::SpawnMoveSlashArc(EPoyingMoveType MoveType)
+{
+    UWorld* World = GetWorld();
+    AActor* Owner = GetOwner();
+    if (!World || !Owner)
+    {
+        return;
+    }
+
+    UPoyingVfxPoolSubsystem* PoolSubsystem = World->GetSubsystem<UPoyingVfxPoolSubsystem>();
+    if (!PoolSubsystem)
+    {
+        return;
+    }
+
+    const FPoyingSlashArcSpec Spec = ResolveMoveSpec(MoveType);
+    const FVector Forward = Owner->GetActorForwardVector();
+    const FVector Up = Owner->GetActorUpVector();
+
+    // Anchor curved 3D crescent at chest/waist blade sweep plane
+    const FVector ArcOrigin = Owner->GetActorLocation() + Forward * 26.f + Up * 38.f;
+    const FTransform SpawnTransform(Owner->GetActorQuat(), ArcOrigin, FVector::OneVector);
+
+    PoolSubsystem->SpawnPooledSlashArc(
+        Owner,
+        SpawnTransform,
+        Spec,
+        DebugOverrides,
+        CachedSlashArcMaterial.Get(),
+        QualityTier);
+
+    const FVector FeetLoc = GetOwnerFeetLocation();
+
+    if (Spec.bSpawnShockwave)
+    {
+        if (ShockwaveFX)
+        {
+            UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, ShockwaveFX.Get(), FeetLoc, FRotator::ZeroRotator);
+        }
+
+        PoolSubsystem->SpawnPooledShockwave(
+            Owner,
+            FeetLoc,
+            Spec.ShockwaveRadiusCm,
+            FMath::Max(Spec.LifetimeSec * 1.15f, 0.28f),
+            Spec.BodyColor,
+            Spec.EmissiveIntensity,
+            CachedShockwaveMaterial.Get(),
+            QualityTier);
+    }
+
+    const bool bTriggerGroundCrack =
+        (MoveType == EPoyingMoveType::Sweep) ||
+        (MoveType == EPoyingMoveType::C6_Finisher) ||
+        (MoveType == EPoyingMoveType::AirSlam);
+
+    if (Spec.bSpawnGroundImpact || bTriggerGroundCrack)
+    {
+        const FVector SlamPoint = FeetLoc + Forward * 135.f;
+
+        if (bTriggerGroundCrack)
+        {
+            const float CrackRadiusCm = (MoveType == EPoyingMoveType::C6_Finisher)
+                ? FMath::Max(Spec.ShockwaveRadiusCm * 0.85f, 280.f)
+                : FMath::Max(Spec.ShockwaveRadiusCm * 0.78f, 235.f);
+
+            PoolSubsystem->SpawnPooledGroundImpact(
+                Owner,
+                SlamPoint,
+                Forward,
+                CrackRadiusCm,
+                0.55f,
+                CachedSlashArcMaterial.Get(),
+                QualityTier);
+        }
+
+        PoolSubsystem->SpawnPooledShockwave(
+            Owner,
+            SlamPoint,
+            Spec.ShockwaveRadiusCm * 0.72f,
+            0.26f,
+            Spec.EdgeColor,
+            Spec.EmissiveIntensity * 1.15f,
+            CachedShockwaveMaterial.Get(),
+            QualityTier);
+
+        PoolSubsystem->SpawnPooledHitSpark(
+            Owner,
+            SlamPoint + FVector(0.f, 0.f, 18.f),
+            FVector::UpVector,
+            Forward,
+            Spec.EdgeColor,
+            Spec.HighlightColor,
+            1.25f,
+            CachedSlashArcMaterial.Get(),
+            QualityTier);
+    }
+
+    if (MoveType == EPoyingMoveType::Musou)
+    {
+        PoolSubsystem->SpawnPooledDragonSpiral(
+            Owner,
+            150.f,
+            0.78f,
+            DebugOverrides,
+            CachedSlashArcMaterial.Get(),
+            QualityTier);
+    }
+
+    if (Spec.bSpawnTrailDust)
+    {
+        // Subtle low-emissive ground sweep ring to anchor wide 300/360 whirlwind moves
+        const FLinearColor DustCyan(0.28f, 0.72f, 0.68f, 0.75f);
+        PoolSubsystem->SpawnPooledShockwave(
+            Owner,
+            FeetLoc,
+            Spec.RadiusCm * 0.92f,
+            0.30f,
+            DustCyan,
+            1.6f,
+            CachedShockwaveMaterial.Get(),
+            QualityTier);
+    }
+}
+
+void UPoyingVfxComponent::PreviewMoveVfx(EPoyingMoveType MoveType)
+{
+    StartWeaponTrail(MoveType);
+    SpawnMoveSlashArc(MoveType);
+}
+
+void UPoyingVfxComponent::CancelAllOwnerVfx()
+{
+    ClearWeaponTrailImmediate();
+
+    if (UWorld* World = GetWorld())
+    {
+        if (UPoyingVfxPoolSubsystem* PoolSubsystem = World->GetSubsystem<UPoyingVfxPoolSubsystem>())
+        {
+            PoolSubsystem->CancelActiveVfxForOwner(GetOwner());
+        }
+    }
+}
+
+void UPoyingVfxComponent::SetDebugOverrides(const FPoyingVfxDebugOverrides& NewOverrides)
+{
+    DebugOverrides = NewOverrides;
+    if (bWeaponTrailActive || bWeaponTrailFadingOut)
+    {
+        UpdateTrailMaterialParams(TrailFadeAlpha);
+    }
+}
+
+FPoyingSlashArcSpec UPoyingVfxComponent::ResolveMoveSpec(EPoyingMoveType MoveType) const
+{
+    if (VfxDataAsset)
+    {
+        return VfxDataAsset->GetSpecForMove(MoveType);
+    }
+    return UPoyingVfxDataAsset::GetDefaultGuanYuSpecForMove(MoveType);
+}
+
+void UPoyingVfxComponent::HandleSwingStarted(EPoyingMoveType MoveType)
+{
+    if (MoveType == EPoyingMoveType::Dodge || MoveType == EPoyingMoveType::Idle || MoveType == EPoyingMoveType::Guard)
+    {
+        CancelAllOwnerVfx();
+        return;
+    }
+
+    StartWeaponTrail(MoveType);
+    SpawnMoveSlashArc(MoveType);
 }
 
 void UPoyingVfxComponent::HandleHitConfirmed(AActor* Target, int32 Damage, bool bBlocked)
 {
     UWorld* World = GetWorld();
-    if (!World)
+    AActor* Owner = GetOwner();
+    if (!World || !Owner)
     {
         return;
     }
 
-    const AActor* Owner = GetOwner();
     FVector ImpactLoc = FVector::ZeroVector;
+    FVector ImpactNormal = -Owner->GetActorForwardVector();
     if (Target)
     {
-        ImpactLoc = Target->GetActorLocation() + FVector(0.f, 0.f, 28.f);
+        ImpactLoc = Target->GetActorLocation() + FVector(0.f, 0.f, 32.f);
+        ImpactNormal = (Owner->GetActorLocation() - Target->GetActorLocation()).GetSafeNormal(KINDA_SMALL_NUMBER, FVector::UpVector);
     }
-    else if (Owner)
+    else
     {
-        ImpactLoc = Owner->GetActorLocation() + Owner->GetActorForwardVector() * 90.f + FVector(0.f, 0.f, 28.f);
+        ImpactLoc = Owner->GetActorLocation() + Owner->GetActorForwardVector() * 110.f + FVector(0.f, 0.f, 32.f);
     }
 
     LastImpactLocation = ImpactLoc;
     LastImpactTimeSeconds = World->GetTimeSeconds();
 
-    if (bBlocked)
+    if (bBlocked && ShieldSparkFX)
     {
-        if (ShieldSparkFX)
-        {
-            UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, ShieldSparkFX.Get(), ImpactLoc, FRotator::ZeroRotator);
-            return;
-        }
-
-        if (bEnableDebugFallbackVfx)
-        {
-            const FColor BrightCyan(64, 238, 255);
-            const FColor IceWhite(220, 252, 255);
-            SpawnSparkBurst(ImpactLoc, 7, 30.f, 52.f, 0.12f, BrightCyan, IceWhite, 11.f);
-            DrawDebugCircle(
-                World,
-                ImpactLoc,
-                34.f,
-                20,
-                BrightCyan,
-                false,
-                0.12f,
-                0,
-                1.8f,
-                FVector::ForwardVector,
-                FVector::RightVector,
-                false);
-        }
-        return;
+        UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, ShieldSparkFX.Get(), ImpactLoc, FRotator::ZeroRotator);
     }
-
-    if (HitSparkFX)
+    else if (!bBlocked && HitSparkFX)
     {
         UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, HitSparkFX.Get(), ImpactLoc, FRotator::ZeroRotator);
+    }
+
+    UPoyingVfxPoolSubsystem* PoolSubsystem = World->GetSubsystem<UPoyingVfxPoolSubsystem>();
+    if (!PoolSubsystem)
+    {
         return;
     }
 
-    if (bEnableDebugFallbackVfx)
+    const FVector SwingDir = Owner->GetActorRightVector();
+
+    if (bBlocked)
     {
-        bool bIsHeavyHit = (Damage >= 2);
-        if (CombatComp.IsValid())
-        {
-            const EPoyingMoveType CurrentMove = CombatComp->GetCurrentMove();
-            if (CurrentMove == EPoyingMoveType::Lift ||
-                CurrentMove == EPoyingMoveType::Sweep ||
-                CurrentMove == EPoyingMoveType::Whirl ||
-                CurrentMove == EPoyingMoveType::AirSlam ||
-                CurrentMove == EPoyingMoveType::Musou ||
-                CurrentMove == EPoyingMoveType::C3_Rush ||
-                CurrentMove == EPoyingMoveType::C5_LaunchWave ||
-                CurrentMove == EPoyingMoveType::C6_Finisher)
-            {
-                bIsHeavyHit = true;
-            }
-        }
-
-        const int32 RayCount = bIsHeavyHit ? 9 : 6;
-        const float MinRayLen = bIsHeavyHit ? 40.f : 35.f;
-        const float MaxRayLen = bIsHeavyHit ? 65.f : 52.f;
-        const float CoreRadius = bIsHeavyHit ? 14.f : 10.f;
-        const FColor WhiteGoldSpark(255, 248, 220);
-        const FColor SharpGoldSpark(255, 208, 72);
-
-        SpawnSparkBurst(ImpactLoc, RayCount, MinRayLen, MaxRayLen, 0.12f, WhiteGoldSpark, SharpGoldSpark, CoreRadius);
+        const FLinearColor GuardCyan(0.25f, 0.92f, 1.0f, 1.f);
+        const FLinearColor IceWhite(0.92f, 0.98f, 1.0f, 1.f);
+        PoolSubsystem->SpawnPooledHitSpark(
+            Owner,
+            ImpactLoc,
+            ImpactNormal,
+            SwingDir,
+            GuardCyan,
+            IceWhite,
+            0.95f,
+            CachedSlashArcMaterial.Get(),
+            QualityTier);
+        return;
     }
+
+    const int32 AuraTier = CombatComp.IsValid() ? CombatComp->GetCurrentAuraTier() : 0;
+    FLinearColor PrimaryColor;
+    FLinearColor CoreColor;
+    ResolveAuraPaletteLinear(AuraTier, PrimaryColor, CoreColor);
+
+    const float ScaleMult = (Damage >= 2 || AuraTier >= 3) ? 1.25f : 1.0f;
+    PoolSubsystem->SpawnPooledHitSpark(
+        Owner,
+        ImpactLoc,
+        ImpactNormal,
+        SwingDir,
+        PrimaryColor,
+        CoreColor,
+        ScaleMult,
+        CachedSlashArcMaterial.Get(),
+        QualityTier);
 }
 
 void UPoyingVfxComponent::HandleCalloutTriggered(EPoyingCalloutType Callout, float Duration)
 {
     UWorld* World = GetWorld();
-    const AActor* Owner = GetOwner();
+    AActor* Owner = GetOwner();
     if (!World || !Owner)
     {
         return;
     }
+
+    UPoyingVfxPoolSubsystem* PoolSubsystem = World->GetSubsystem<UPoyingVfxPoolSubsystem>();
 
     switch (Callout)
     {
     case EPoyingCalloutType::GuardBreak:
     case EPoyingCalloutType::Parry:
     {
-        const FVector Center = GetOwnerFeetLocation() + FVector(0.f, 0.f, 22.f);
+        const FVector Center = GetOwnerFeetLocation() + FVector(0.f, 0.f, 18.f);
         if (ShockwaveFX)
         {
             UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, ShockwaveFX.Get(), Center, FRotator::ZeroRotator);
-            return;
         }
-
-        if (bEnableDebugFallbackVfx)
+        if (PoolSubsystem)
         {
-            const FColor BrightGold(255, 232, 128);
-            const FColor WarmAmber(245, 182, 64);
-            QueueExpandingRing(Center, 36.f, 245.f, 0.24f, BrightGold, 2.2f, 36);
-            QueueExpandingRing(Center + FVector(0.f, 0.f, 10.f), 24.f, 175.f, 0.19f, WarmAmber, 1.8f, 28);
-            SpawnGroundSparkRays(Center, 7, 78.f, 0.16f, BrightGold, WarmAmber);
+            const FLinearColor BrightGold(1.0f, 0.86f, 0.30f, 1.f);
+            PoolSubsystem->SpawnPooledShockwave(
+                Owner,
+                Center,
+                260.f,
+                0.26f,
+                BrightGold,
+                4.2f,
+                CachedShockwaveMaterial.Get(),
+                QualityTier);
+
+            PoolSubsystem->SpawnPooledHitSpark(
+                Owner,
+                Center + FVector(0.f, 0.f, 28.f),
+                FVector::UpVector,
+                Owner->GetActorForwardVector(),
+                BrightGold,
+                FLinearColor::White,
+                1.3f,
+                CachedSlashArcMaterial.Get(),
+                QualityTier);
         }
         break;
     }
@@ -223,25 +814,31 @@ void UPoyingVfxComponent::HandleCalloutTriggered(EPoyingCalloutType Callout, flo
         if (ExplosionFX)
         {
             UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, ExplosionFX.Get(), BlastCenter, FRotator::ZeroRotator);
-            return;
         }
-
-        if (bEnableDebugFallbackVfx)
+        if (PoolSubsystem)
         {
-            const FColor FieryCrimson(230, 68, 36);
-            const FColor MoltenGold(255, 214, 96);
-            const FColor DeepCrimson(195, 36, 28);
+            const FLinearColor CrimsonFlame(0.95f, 0.28f, 0.14f, 1.f);
+            const FLinearColor MoltenGold(1.0f, 0.84f, 0.32f, 1.f);
+            PoolSubsystem->SpawnPooledShockwave(
+                Owner,
+                BlastCenter - FVector(0.f, 0.f, 24.f),
+                310.f,
+                0.32f,
+                CrimsonFlame,
+                4.8f,
+                CachedShockwaveMaterial.Get(),
+                QualityTier);
 
-            // Crisp fiery flash sphere + bright inner core.
-            DrawDebugSphere(World, BlastCenter, 105.f, 16, FieryCrimson, false, 0.30f, 0, 2.0f);
-            DrawDebugSphere(World, BlastCenter, 52.f, 12, MoltenGold, false, 0.20f, 0, 1.6f);
-
-            // Dual expanding shockwave rings with slim cinematic profile.
-            QueueExpandingRing(BlastCenter, 48.f, 295.f, 0.32f, FieryCrimson, 2.4f, 40);
-            QueueExpandingRing(BlastCenter + FVector(0.f, 0.f, 18.f), 36.f, 240.f, 0.30f, MoltenGold, 1.9f, 36);
-
-            // Radial ember rays bursting from the blast.
-            SpawnSparkBurst(BlastCenter, 9, 68.f, 130.f, 0.26f, MoltenGold, DeepCrimson, 0.f);
+            PoolSubsystem->SpawnPooledHitSpark(
+                Owner,
+                BlastCenter,
+                FVector::UpVector,
+                Owner->GetActorForwardVector(),
+                CrimsonFlame,
+                MoltenGold,
+                1.55f,
+                CachedSlashArcMaterial.Get(),
+                QualityTier);
         }
         break;
     }
@@ -251,159 +848,45 @@ void UPoyingVfxComponent::HandleCalloutTriggered(EPoyingCalloutType Callout, flo
     }
 }
 
-void UPoyingVfxComponent::HandleSwingStarted(EPoyingMoveType MoveType)
+void UPoyingVfxComponent::HandleBladePulseWindowChanged(bool bWindowOpen)
 {
-    if (MoveType != EPoyingMoveType::C5_LaunchWave &&
-        MoveType != EPoyingMoveType::C6_Finisher &&
-        MoveType != EPoyingMoveType::AirSlam &&
-        MoveType != EPoyingMoveType::Musou)
+    if (!bWindowOpen)
     {
         return;
     }
 
     UWorld* World = GetWorld();
-    if (!World)
+    AActor* Owner = GetOwner();
+    if (!World || !Owner)
     {
         return;
     }
 
-    const FVector FeetLoc = GetOwnerFeetLocation();
-    if (ShockwaveFX)
-    {
-        UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, ShockwaveFX.Get(), FeetLoc, FRotator::ZeroRotator);
-        return;
-    }
-
-    if (bEnableDebugFallbackVfx)
-    {
-        const bool bIsMusou = (MoveType == EPoyingMoveType::Musou);
-        const float OuterRadius = bIsMusou ? 340.f : 265.f;
-        const float InnerRadius = bIsMusou ? 250.f : 190.f;
-        const float RingDuration = bIsMusou ? 0.32f : 0.26f;
-
-        const FColor Crimson(218, 46, 54);
-        const FColor ImperialGold(255, 222, 98);
-
-        QueueExpandingRing(FeetLoc, 40.f, OuterRadius, RingDuration, Crimson, bIsMusou ? 2.4f : 2.1f, 38);
-        QueueExpandingRing(FeetLoc + FVector(0.f, 0.f, 6.f), 28.f, InnerRadius, RingDuration * 0.85f, ImperialGold, 1.8f, 32);
-        SpawnGroundSparkRays(FeetLoc, bIsMusou ? 9 : 7, bIsMusou ? 115.f : 86.f, 0.18f, ImperialGold, Crimson);
-    }
-}
-
-void UPoyingVfxComponent::SpawnSparkBurst(
-    const FVector& Origin,
-    int32 RayCount,
-    float MinLength,
-    float MaxLength,
-    float Duration,
-    const FColor& PrimaryColor,
-    const FColor& SecondaryColor,
-    float CoreRadius) const
-{
-    UWorld* World = GetWorld();
-    if (!World || RayCount <= 0)
+    UPoyingVfxPoolSubsystem* PoolSubsystem = World->GetSubsystem<UPoyingVfxPoolSubsystem>();
+    if (!PoolSubsystem)
     {
         return;
     }
 
-    if (CoreRadius > KINDA_SMALL_NUMBER)
+    FVector GlintOrigin = Owner->GetActorLocation() + Owner->GetActorForwardVector() * 85.f + Owner->GetActorUpVector() * 45.f;
+    FVector RootPos = FVector::ZeroVector;
+    FVector TipPos = FVector::ZeroVector;
+    if (SampleWeaponBladeSockets(RootPos, TipPos))
     {
-        DrawDebugSphere(World, Origin, CoreRadius, 10, PrimaryColor, false, FMath::Min(Duration, 0.09f), 0, 1.5f);
+        GlintOrigin = TipPos;
     }
 
-    const float BaseAngleOffset = FMath::FRandRange(0.f, TWO_PI);
-    const float AngleStep = TWO_PI / static_cast<float>(RayCount);
-
-    for (int32 i = 0; i < RayCount; ++i)
-    {
-        const float YawRad = BaseAngleOffset + AngleStep * static_cast<float>(i) + FMath::FRandRange(-0.22f, 0.22f);
-        const float PitchRad = FMath::FRandRange(-0.55f, 0.75f);
-        const float CosPitch = FMath::Cos(PitchRad);
-
-        const FVector Dir(
-            FMath::Cos(YawRad) * CosPitch,
-            FMath::Sin(YawRad) * CosPitch,
-            FMath::Sin(PitchRad));
-
-        const float RayLen = FMath::FRandRange(MinLength, MaxLength);
-        const FVector Start = Origin + Dir * 6.f;
-        const FVector End = Origin + Dir * RayLen;
-        const FColor& RayColor = (i % 2 == 0) ? PrimaryColor : SecondaryColor;
-        const float Thickness = (i % 2 == 0) ? 2.2f : 1.5f;
-
-        DrawDebugLine(World, Start, End, RayColor, false, Duration, 0, Thickness);
-    }
-}
-
-void UPoyingVfxComponent::SpawnGroundSparkRays(
-    const FVector& FeetOrigin,
-    int32 RayCount,
-    float Length,
-    float Duration,
-    const FColor& PrimaryColor,
-    const FColor& SecondaryColor) const
-{
-    UWorld* World = GetWorld();
-    if (!World || RayCount <= 0)
-    {
-        return;
-    }
-
-    const float BaseAngle = FMath::FRandRange(0.f, TWO_PI);
-    const float AngleStep = TWO_PI / static_cast<float>(RayCount);
-
-    for (int32 i = 0; i < RayCount; ++i)
-    {
-        const float Angle = BaseAngle + AngleStep * static_cast<float>(i);
-        const FVector RadialDir(FMath::Cos(Angle), FMath::Sin(Angle), 0.f);
-        const FVector Start = FeetOrigin + RadialDir * 24.f;
-        const FVector End = FeetOrigin + RadialDir * FMath::FRandRange(Length * 0.78f, Length * 1.12f) + FVector(0.f, 0.f, FMath::FRandRange(6.f, 24.f));
-        const FColor& Color = (i % 2 == 0) ? PrimaryColor : SecondaryColor;
-        const float Thickness = (i % 2 == 0) ? 2.0f : 1.5f;
-
-        DrawDebugLine(World, Start, End, Color, false, Duration, 0, Thickness);
-    }
-}
-
-void UPoyingVfxComponent::QueueExpandingRing(
-    const FVector& Center,
-    float StartRadius,
-    float EndRadius,
-    float Duration,
-    const FColor& Color,
-    float Thickness,
-    int32 Segments)
-{
-    if (UWorld* World = GetWorld())
-    {
-        // Immediate frame-0 ring so the burst is crisp even on the first impact frame.
-        DrawDebugCircle(
-            World,
-            Center,
-            StartRadius,
-            Segments,
-            Color,
-            false,
-            0.05f,
-            0,
-            Thickness,
-            FVector::ForwardVector,
-            FVector::RightVector,
-            false);
-    }
-
-    FExpandingRing NewRing;
-    NewRing.Center = Center;
-    NewRing.StartRadius = StartRadius;
-    NewRing.EndRadius = EndRadius;
-    NewRing.Elapsed = 0.f;
-    NewRing.Duration = FMath::Max(Duration, 0.05f);
-    NewRing.Thickness = Thickness;
-    NewRing.Segments = Segments;
-    NewRing.Color = Color;
-
-    ActiveRings.Add(NewRing);
-    SetComponentTickEnabled(true);
+    const FLinearColor GoldenGlint(1.0f, 0.86f, 0.32f, 1.f);
+    PoolSubsystem->SpawnPooledHitSpark(
+        Owner,
+        GlintOrigin,
+        Owner->GetActorUpVector(),
+        Owner->GetActorRightVector(),
+        GoldenGlint,
+        FLinearColor::White,
+        0.9f,
+        CachedSlashArcMaterial.Get(),
+        QualityTier);
 }
 
 FVector UPoyingVfxComponent::GetOwnerFeetLocation() const
@@ -423,5 +906,34 @@ FVector UPoyingVfxComponent::GetOwnerFeetLocation() const
         }
     }
 
-    return Owner->GetActorLocation() - FVector(0.f, 0.f, HalfHeight - 6.f);
+    return Owner->GetActorLocation() - FVector(0.f, 0.f, HalfHeight - 4.f);
+}
+
+EPoyingVfxQualityTier UPoyingVfxComponent::ResolveOwnerQualityTier() const
+{
+    const AActor* Owner = GetOwner();
+    if (!Owner)
+    {
+        return EPoyingVfxQualityTier::RegularSoldier;
+    }
+
+    if (const APawn* PawnOwner = Cast<APawn>(Owner))
+    {
+        if (PawnOwner->IsPlayerControlled())
+        {
+            return EPoyingVfxQualityTier::Hero;
+        }
+    }
+
+    if (Owner->GetClass()->GetName().Contains(TEXT("Hero")))
+    {
+        return EPoyingVfxQualityTier::Hero;
+    }
+
+    if (Owner->GetClass()->GetName().Contains(TEXT("Boss")) || Owner->GetName().Contains(TEXT("Boss")))
+    {
+        return EPoyingVfxQualityTier::EliteBoss;
+    }
+
+    return EPoyingVfxQualityTier::RegularSoldier;
 }

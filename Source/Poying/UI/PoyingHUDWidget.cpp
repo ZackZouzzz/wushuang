@@ -17,11 +17,13 @@
 #include "Kismet/GameplayStatics.h"
 #include "UI/PoyingMinimapWidget.h"
 #include "World/PoyingDrillArenaDirector.h"
+#include "World/PoyingHulaoBattlefieldManager.h"
 #include "World/PoyingStageDirector.h"
 
 namespace
 {
     constexpr float ComboRankBounceDuration = 0.28f;
+    constexpr float BladePulsePopDuration = 0.14f;
     constexpr int32 MaxBattleFeedLines = 4;
     constexpr float BattleFeedLifetimeSeconds = 5.5f;
     constexpr float BattleFeedFadeOutSeconds = 0.8f;
@@ -253,6 +255,58 @@ void UPoyingHUDWidget::BuildDefaultLayout()
             ComboSlot->SetAlignment(FVector2D(1.f, 0.f));
             ComboSlot->SetPosition(FVector2D(-36.f, 330.f));
             ComboSlot->SetAutoSize(true);
+        }
+    }
+
+    // Top-right (Y = 366): Combo Heat Decay Bar right beneath ComboText (152 x 7 px)
+    ComboHeatBarContainer = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ComboHeatBarContainer"));
+    if (ComboHeatBarContainer)
+    {
+        ComboHeatBarContainer->SetBrushColor(FLinearColor(0.04f, 0.03f, 0.04f, 0.78f));
+        ComboHeatBarContainer->SetPadding(FMargin(1.f, 1.f));
+        ComboHeatBarContainer->SetVisibility(ESlateVisibility::Collapsed);
+
+        ComboHeatBar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), TEXT("ComboHeatBar"));
+        if (ComboHeatBar)
+        {
+            FProgressBarStyle HeatBarStyle = ComboHeatBar->GetWidgetStyle();
+            HeatBarStyle.BackgroundImage.TintColor = FSlateColor(FLinearColor(0.08f, 0.06f, 0.06f, 0.85f));
+            ComboHeatBar->SetWidgetStyle(HeatBarStyle);
+            ComboHeatBar->SetFillColorAndOpacity(FLinearColor(1.0f, 0.74f, 0.18f, 1.f));
+            ComboHeatBar->SetPercent(1.f);
+            ComboHeatBar->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+            ComboHeatBarContainer->SetContent(ComboHeatBar);
+        }
+
+        if (UCanvasPanelSlot* HeatSlot = RootCanvas->AddChildToCanvas(ComboHeatBarContainer))
+        {
+            HeatSlot->SetAnchors(FAnchors(1.f, 0.f, 1.f, 0.f));
+            HeatSlot->SetAlignment(FVector2D(1.f, 0.f));
+            HeatSlot->SetPosition(FVector2D(-36.f, 366.f));
+            HeatSlot->SetSize(FVector2D(152.f, 7.f));
+        }
+    }
+
+    // Top-right (Y = 382): EX Blade Pulse rhythm prompt anchored right below ComboHeatBarContainer
+    BladePulsePromptText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("BladePulsePromptText"));
+    if (BladePulsePromptText)
+    {
+        StyleHUDText(BladePulsePromptText, 20, true, FLinearColor(1.0f, 0.96f, 0.65f, 1.f), FVector2D(1.5f, 1.5f));
+        FSlateFontInfo PulseFontInfo = BladePulsePromptText->GetFont();
+        PulseFontInfo.OutlineSettings.OutlineSize = 2;
+        PulseFontInfo.OutlineSettings.OutlineColor = FLinearColor(0.06f, 0.03f, 0.02f, 0.95f);
+        BladePulsePromptText->SetFont(PulseFontInfo);
+        BladePulsePromptText->SetJustification(ETextJustify::Right);
+        BladePulsePromptText->SetRenderTransformPivot(FVector2D(1.f, 0.5f));
+        BladePulsePromptText->SetText(NSLOCTEXT("PoyingHUD", "BladePulsePrompt", "✦ 瞬华 [K / Q]"));
+        BladePulsePromptText->SetVisibility(ESlateVisibility::Collapsed);
+
+        if (UCanvasPanelSlot* PulseSlot = RootCanvas->AddChildToCanvas(BladePulsePromptText))
+        {
+            PulseSlot->SetAnchors(FAnchors(1.f, 0.f, 1.f, 0.f));
+            PulseSlot->SetAlignment(FVector2D(1.f, 0.f));
+            PulseSlot->SetPosition(FVector2D(-36.f, 382.f));
+            PulseSlot->SetAutoSize(true);
         }
     }
 
@@ -601,7 +655,7 @@ void UPoyingHUDWidget::BuildDefaultLayout()
             ControlHintsText->SetText(NSLOCTEXT(
                 "PoyingHUD",
                 "ControlHints",
-                "WASD 移动 | 鼠标 视角 | J/左键 轻斩 | K/右键 横扫 | Space 闪避 | E 弹反 | L 无双 | M 唤马 | Q 切兵器 | F 破韧处决/锁定 | R 重置 | Tab 切换演武规模"));
+                "WASD 行走 | 按住Shift/Caps 奔跑 | 短按Shift 闪避 | Space 跳跃 | C 挑飞 | J/左键 轻击连斩 | K/右键 重击/瞬华/跳劈 | Q 易武斩 | E 弹反 | F 处决 | L 无双 | M 唤马 | R/Tab 重置/演武"));
             HintsBackdrop->SetContent(ControlHintsText);
         }
 
@@ -716,6 +770,68 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
         }
     }
 
+    // Update Combo Heat Decay Bar & EX Blade Pulse Prompt
+    const bool bHasActiveCombo = BoundCombat.IsValid() && BoundCombat->GetComboCount() > 0;
+    if (ComboHeatBarContainer)
+    {
+        ComboHeatBarContainer->SetVisibility(bHasActiveCombo ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+    }
+    if (bHasActiveCombo && ComboHeatBar)
+    {
+        const float HeatPercent = FMath::Clamp(BoundCombat->GetComboHeatPercent(), 0.f, 1.f);
+        ComboHeatBar->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+        ComboHeatBar->SetPercent(HeatPercent);
+
+        if (BoundCombat->IsComboHeatPreserved())
+        {
+            ComboHeatBar->SetFillColorAndOpacity(FLinearColor(0.32f, 0.92f, 1.0f, 1.f));
+            ComboHeatBar->SetRenderOpacity(1.f);
+        }
+        else if (HeatPercent < 0.25f)
+        {
+            const float WarningPulse = 0.65f + 0.35f * (0.5f + 0.5f * FMath::Sin(BattleFeedClock * 18.f));
+            ComboHeatBar->SetFillColorAndOpacity(FLinearColor(1.0f, 0.28f, 0.16f, 1.f));
+            ComboHeatBar->SetRenderOpacity(WarningPulse);
+        }
+        else
+        {
+            ComboHeatBar->SetFillColorAndOpacity(FLinearColor(1.0f, 0.74f, 0.18f, 1.f));
+            ComboHeatBar->SetRenderOpacity(1.f);
+        }
+    }
+    else if (ComboHeatBar)
+    {
+        ComboHeatBar->SetRenderOpacity(1.f);
+    }
+
+    const bool bBladePulseOpen = BoundCombat.IsValid() && BoundCombat->IsBladePulseWindowOpen();
+    if (bBladePulseOpen)
+    {
+        if (!bWasBladePulseWindowOpen)
+        {
+            BladePulsePopTimer = BladePulsePopDuration;
+        }
+        BladePulsePopTimer = FMath::Max(0.f, BladePulsePopTimer - InDeltaTime);
+
+        if (BladePulsePromptText)
+        {
+            const float PopAlpha = FMath::Clamp(BladePulsePopTimer / BladePulsePopDuration, 0.f, 1.f);
+            const float PopScale = 1.0f + 0.22f * (PopAlpha * PopAlpha);
+            BladePulsePromptText->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+            BladePulsePromptText->SetRenderScale(FVector2D(PopScale, PopScale));
+        }
+    }
+    else
+    {
+        BladePulsePopTimer = 0.f;
+        if (BladePulsePromptText)
+        {
+            BladePulsePromptText->SetVisibility(ESlateVisibility::Collapsed);
+            BladePulsePromptText->SetRenderScale(FVector2D(1.f, 1.f));
+        }
+    }
+    bWasBladePulseWindowOpen = bBladePulseOpen;
+
     if (CalloutRemainingSeconds > 0.f)
     {
         CalloutRemainingSeconds = FMath::Max(0.f, CalloutRemainingSeconds - InDeltaTime);
@@ -739,8 +855,8 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
         return;
     }
 
-    // Auto-discover StageDirector / DrillArenaDirector (throttled when absent)
-    if (!CachedStageDirector.IsValid() && !CachedDrillDirector.IsValid())
+    // Auto-discover StageDirector / HulaoBattlefieldManager / DrillArenaDirector (throttled when absent)
+    if (!CachedStageDirector.IsValid() && !CachedHulaoManager.IsValid() && !CachedDrillDirector.IsValid())
     {
         DirectorScanAccumulator += InDeltaTime;
         if (DirectorScanAccumulator >= 0.25f)
@@ -751,9 +867,26 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
                 CachedStageDirector = StageDir;
                 StageDir->OnCampaignVictory.AddUniqueDynamic(this, &UPoyingHUDWidget::HandleCampaignVictory);
             }
-            else if (APoyingDrillArenaDirector* DrillDir = Cast<APoyingDrillArenaDirector>(UGameplayStatics::GetActorOfClass(World, APoyingDrillArenaDirector::StaticClass())))
+            else
             {
-                CachedDrillDirector = DrillDir;
+                for (TActorIterator<APoyingHulaoBattlefieldManager> It(World); It; ++It)
+                {
+                    if (APoyingHulaoBattlefieldManager* HulaoMgr = *It)
+                    {
+                        CachedHulaoManager = HulaoMgr;
+                        HulaoMgr->OnCampaignVictory.AddUniqueDynamic(this, &UPoyingHUDWidget::HandleCampaignVictory);
+                        LastObservedHulaoPhase = HulaoMgr->GetCurrentPhase();
+                        break;
+                    }
+                }
+
+                if (!CachedHulaoManager.IsValid())
+                {
+                    if (APoyingDrillArenaDirector* DrillDir = Cast<APoyingDrillArenaDirector>(UGameplayStatics::GetActorOfClass(World, APoyingDrillArenaDirector::StaticClass())))
+                    {
+                        CachedDrillDirector = DrillDir;
+                    }
+                }
             }
         }
     }
@@ -871,6 +1004,73 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
             }
         }
     }
+    else if (CachedHulaoManager.IsValid())
+    {
+        if (MoraleBarContainer)
+        {
+            MoraleBarContainer->SetVisibility(ESlateVisibility::HitTestInvisible);
+        }
+        if (MoraleBar)
+        {
+            const float AllyMorale = FMath::Max(0.f, CachedHulaoManager->GetAllyMorale());
+            const float EnemyMorale = FMath::Max(0.f, CachedHulaoManager->GetEnemyMorale());
+            const float TotalMorale = AllyMorale + EnemyMorale;
+            const float TargetMoraleRatio = TotalMorale > KINDA_SMALL_NUMBER
+                ? FMath::Clamp(AllyMorale / TotalMorale, 0.f, 1.f)
+                : 0.5f;
+            DisplayedMoraleRatio = FMath::FInterpTo(DisplayedMoraleRatio, TargetMoraleRatio, InDeltaTime, 8.f);
+            MoraleBar->SetPercent(DisplayedMoraleRatio);
+
+            const FLinearColor MoraleFillColor = DisplayedMoraleRatio >= 0.70f
+                ? FLinearColor(0.96f, 0.78f, 0.24f, 1.f)
+                : FLinearColor(0.28f, 0.72f, 0.98f, 1.f);
+            MoraleBar->SetFillColorAndOpacity(MoraleFillColor);
+        }
+
+        ObjectiveBase = CachedHulaoManager->GetStageObjectiveText();
+
+        if (CachedHulaoManager->IsVictory())
+        {
+            if (ObjectiveBase.IsEmpty())
+            {
+                ObjectiveBase = NSLOCTEXT("PoyingHUD", "ObjHulaoVictory", "虎牢关大捷！按 R 重开");
+            }
+            if (!bVictoryBannerShown)
+            {
+                bVictoryBannerShown = true;
+                ShowVictoryOverlay(CachedVictoryRankLetter);
+            }
+        }
+        else
+        {
+            if (bVictoryBannerShown)
+            {
+                bVictoryBannerShown = false;
+                CachedVictoryRankLetter.Reset();
+                if (VictoryStampOverlay)
+                {
+                    VictoryStampOverlay->SetVisibility(ESlateVisibility::Collapsed);
+                }
+            }
+
+            const int32 CurrentPhase = CachedHulaoManager->GetCurrentPhase();
+            if (LastObservedHulaoPhase <= 0)
+            {
+                LastObservedHulaoPhase = CurrentPhase;
+            }
+            else if (CurrentPhase != LastObservedHulaoPhase)
+            {
+                const int32 PrevPhase = LastObservedHulaoPhase;
+                LastObservedHulaoPhase = CurrentPhase;
+                if (CurrentPhase > PrevPhase)
+                {
+                    PushBattleFeedMessageThrottled(
+                        FString::Printf(TEXT("★ 虎牢关战局推进：第 %d 阶段！"), CurrentPhase),
+                        FLinearColor(1.0f, 0.88f, 0.36f, 1.0f));
+                }
+            }
+        }
+    }
     else if (CachedDrillDirector.IsValid())
     {
         if (MoraleBarContainer)
@@ -919,7 +1119,10 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
         {
             ActiveBuffTags.Add(TEXT("【连斩狂热】"));
         }
-        if (CachedStageDirector.IsValid() && CachedStageDirector->GetAllyMorale() >= 80.f)
+        const bool bHighAllyMorale =
+            (CachedStageDirector.IsValid() && CachedStageDirector->GetAllyMorale() >= 80.f) ||
+            (CachedHulaoManager.IsValid() && CachedHulaoManager->GetAllyMorale() >= 80.f);
+        if (bHighAllyMorale)
         {
             ActiveBuffTags.Add(TEXT("【气势如虹 +15%攻】"));
         }
@@ -1043,16 +1246,28 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
 void UPoyingHUDWidget::BindToHero(APoyingHeroCharacter* Hero)
 {
     BoundHero = Hero;
+    BoundCombat.Reset();
     bVitalsInitialized = false;
     LastDisplayedKO = -1;
     LastKOMilestone = 0;
     LastComboCount = 0;
     LastComboRankTier = 0;
     ComboRankBounceTimer = 0.f;
+    BladePulsePopTimer = 0.f;
     bWasMusouActive = false;
+    bWasBladePulseWindowOpen = false;
     if (ComboRankText)
     {
         ComboRankText->SetRenderScale(FVector2D(1.f, 1.f));
+    }
+    if (ComboHeatBarContainer)
+    {
+        ComboHeatBarContainer->SetVisibility(ESlateVisibility::Collapsed);
+    }
+    if (BladePulsePromptText)
+    {
+        BladePulsePromptText->SetVisibility(ESlateVisibility::Collapsed);
+        BladePulsePromptText->SetRenderScale(FVector2D(1.f, 1.f));
     }
     if (MinimapWidget)
     {
@@ -1457,6 +1672,24 @@ void UPoyingHUDWidget::ShowVictoryOverlay(const FString& RankLetter)
             const int32 BestCombo = CachedStageDirector->GetBestCombo();
             const int32 DamageTaken = CachedStageDirector->GetTotalDamageTaken();
             const int32 ElapsedTotalSec = FMath::Max(0, FMath::RoundToInt(CachedStageDirector->GetCampaignElapsedTime()));
+            const int32 ElapsedMinutes = ElapsedTotalSec / 60;
+            const int32 ElapsedSeconds = ElapsedTotalSec % 60;
+
+            const FString BattleReport = FString::Printf(
+                TEXT("击破敌军: %d   |   最高连斩: %d\n通关耗时: %02d:%02d   |   受击次数: %d\n[R] 再战本关   |   [ESC] 返回主菜单"),
+                TotalKills,
+                BestCombo,
+                ElapsedMinutes,
+                ElapsedSeconds,
+                DamageTaken);
+            VictoryHintText->SetText(FText::FromString(BattleReport));
+        }
+        else if (CachedHulaoManager.IsValid())
+        {
+            const int32 TotalKills = CachedHulaoManager->GetTotalKills();
+            const int32 BestCombo = CachedHulaoManager->GetBestCombo();
+            const int32 DamageTaken = CachedHulaoManager->GetTotalDamageTaken();
+            const int32 ElapsedTotalSec = FMath::Max(0, FMath::RoundToInt(CachedHulaoManager->GetCampaignElapsedTime()));
             const int32 ElapsedMinutes = ElapsedTotalSec / 60;
             const int32 ElapsedSeconds = ElapsedTotalSec % 60;
 

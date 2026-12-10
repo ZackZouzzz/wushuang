@@ -67,13 +67,14 @@ LEGACY_STATIC_MESH_PROPS = (
 
 ANIM_SLOT_KEYWORDS = (
     ("idle_anim", ("idle_11", "idle", "stand")),
-    ("run_anim", ("running", "run", "walk", "sprint")),
-    ("light_attack_anim", ("01a24ba2", "double_combo", "slash", "attack", "strike", "swing")),
-    ("light_attack_anim_2", ("double_combo", "combo_attack", "slash", "attack")),
-    ("light_attack_anim_3", ("triple_combo", "double_combo", "slash", "attack")),
-    ("jump_attack_anim", ("01a24bad", "jump", "air")),
-    ("guard_break_anim", ("01a24baf", "guard_break", "overhead", "cleave")),
-    ("heavy_attack_anim", ("01a24baf", "triple_combo", "heavy", "spin", "cleave")),
+    ("walk_anim", ("walking", "walk_forward", "walk")),
+    ("run_anim", ("running", "run", "sprint")),
+    ("light_attack_anim", ("double_combo", "combo_attack", "slash", "attack")),
+    ("light_attack_anim2", ("triple_combo", "double_combo", "slash")),
+    ("light_attack_anim3", ("01a24baf", "double_combo", "triple_combo")),
+    ("jump_attack_anim", ("01a24ba2", "01a24bad", "jump", "air")),
+    ("guard_break_anim", ("01a24baf", "01a24bad", "guard_break", "cleave")),
+    ("heavy_attack_anim", ("01a24baf", "triple_combo", "heavy")),
     ("dodge_anim", ("roll_dodge", "dodge", "roll", "dash", "evade")),
     ("musou_anim", ("__1", "standard_forward_charge", "head_down_charge", "musou", "ult")),
     ("hit_react_anim", ("hit_reaction", "hit", "react", "impact")),
@@ -371,7 +372,7 @@ def log_skeleton_bones(mesh_comp, skel_mesh: unreal.SkeletalMesh, max_bones: int
 
 
 def match_animations(anim_sequences: list) -> dict:
-    """Match imported UAnimSequences to the 12 hero CDO animation slots using keyword
+    """Match imported UAnimSequences to the 13 hero CDO animation slots using keyword
     priority, falling back to available sequences so every slot is populated.
     """
     matched = {}

@@ -118,6 +118,285 @@ def spawn_storehouse(actor_sub, label: str, x: float, y: float, length_y: float,
     )
 
 
+def spawn_distant_mountains_and_watchtowers(
+    actor_sub, cube_mesh, cyl_mesh, cone_mesh, stone_mat, earth_mat, timber_mat, banner_mat
+):
+    ridge_mesh = cone_mesh if cone_mesh else cube_mesh
+    mountain_specs = [
+        # North Wu Chao valley mountain range (framing the burning granary skyline)
+        ("DistantMountain_N1", (-4900.0, 7200.0, 1300.0), (29.0, 24.0, 35.0), (5.0, -5.0, 20.0), stone_mat),
+        ("DistantMountain_N2", (-2500.0, 8500.0, 1700.0), (35.0, 28.0, 45.0), (-4.0, 5.0, 32.0), earth_mat),
+        ("DistantMountain_N3", (150.0, 9300.0, 1850.0), (40.0, 32.0, 48.0), (3.0, -3.0, 10.0), stone_mat),
+        ("DistantMountain_N4", (2800.0, 8300.0, 1600.0), (33.0, 26.0, 43.0), (-5.0, 6.0, -24.0), earth_mat),
+        ("DistantMountain_N5", (5300.0, 7500.0, 1400.0), (30.0, 25.0, 37.0), (6.0, -4.0, 48.0), stone_mat),
+        ("DistantMountain_N6", (-7300.0, 6300.0, 1200.0), (26.0, 22.0, 32.0), (-6.0, 4.0, 66.0), earth_mat),
+        # West mountain wall
+        ("DistantMountain_W1", (-6000.0, 4300.0, 1150.0), (25.0, 32.0, 31.0), (5.0, 7.0, 14.0), stone_mat),
+        ("DistantMountain_W2", (-7500.0, 2100.0, 1500.0), (29.0, 38.0, 39.0), (-4.0, -6.0, -18.0), earth_mat),
+        ("DistantMountain_W3", (-6300.0, -100.0, 1050.0), (22.0, 30.0, 28.0), (5.0, 5.0, 38.0), stone_mat),
+        ("DistantMountain_W4", (-8300.0, -2500.0, 1350.0), (27.0, 35.0, 36.0), (-5.0, 6.0, 12.0), earth_mat),
+        # East mountain wall
+        ("DistantMountain_E1", (6100.0, 4400.0, 1250.0), (26.0, 34.0, 33.0), (-5.0, -7.0, -16.0), stone_mat),
+        ("DistantMountain_E2", (7700.0, 2200.0, 1550.0), (31.0, 40.0, 41.0), (4.0, 6.0, 22.0), earth_mat),
+        ("DistantMountain_E3", (6300.0, -150.0, 1020.0), (23.0, 28.0, 27.0), (-6.0, -4.0, -32.0), stone_mat),
+        ("DistantMountain_E4", (8300.0, -2350.0, 1380.0), (28.0, 36.0, 37.0), (5.0, -5.0, -14.0), earth_mat),
+        # South-West & South-East flanking ridges
+        ("DistantMountain_SW", (-4900.0, -5500.0, 960.0), (26.0, 22.0, 25.0), (4.0, 5.0, 45.0), stone_mat),
+        ("DistantMountain_SE", (5100.0, -5300.0, 920.0), (24.0, 20.0, 24.0), (-4.0, -6.0, -42.0), earth_mat),
+    ]
+    for label, (mx, my, mz), (sx, sy, sz), (pitch, roll, yaw), mat in mountain_specs:
+        spawn_static_shape(
+            actor_sub,
+            label,
+            unreal.Vector(mx, my, mz),
+            unreal.Vector(sx, sy, sz),
+            ridge_mesh,
+            mat,
+            unreal.Rotator(roll=roll, pitch=pitch, yaw=yaw),
+        )
+
+    # 2 distant beacon watchtowers perched on northern ridges
+    watchtower_specs = [
+        ("DistantWatchtower_NW", -4850.0, 6950.0, 2400.0, 20.0),
+        ("DistantWatchtower_NE", 5150.0, 7250.0, 2550.0, -24.0),
+    ]
+    for label, wx, wy, wz, wyaw in watchtower_specs:
+        rot = unreal.Rotator(roll=0.0, pitch=0.0, yaw=wyaw)
+        spawn_static_shape(
+            actor_sub,
+            f"{label}_Plinth",
+            unreal.Vector(wx, wy, wz),
+            unreal.Vector(5.2, 5.2, 2.2),
+            cube_mesh,
+            stone_mat,
+            rot,
+        )
+        spawn_static_shape(
+            actor_sub,
+            f"{label}_Shaft",
+            unreal.Vector(wx, wy, wz + 380.0),
+            unreal.Vector(3.4, 3.4, 5.6),
+            cube_mesh,
+            timber_mat,
+            rot,
+        )
+        spawn_static_shape(
+            actor_sub,
+            f"{label}_Deck",
+            unreal.Vector(wx, wy, wz + 690.0),
+            unreal.Vector(4.8, 4.8, 0.7),
+            cube_mesh,
+            timber_mat,
+            rot,
+        )
+        spawn_static_shape(
+            actor_sub,
+            f"{label}_Roof",
+            unreal.Vector(wx, wy, wz + 840.0),
+            unreal.Vector(5.4, 5.4, 2.4),
+            cone_mesh if cone_mesh else cube_mesh,
+            timber_mat,
+            rot,
+        )
+        spawn_static_shape(
+            actor_sub,
+            f"{label}_FlagPole",
+            unreal.Vector(wx + 120.0, wy, wz + 1020.0),
+            unreal.Vector(0.25, 0.25, 4.2),
+            cyl_mesh,
+            timber_mat,
+            rot,
+        )
+        spawn_static_shape(
+            actor_sub,
+            f"{label}_Banner",
+            unreal.Vector(wx + 210.0, wy, wz + 1140.0),
+            unreal.Vector(1.8, 0.12, 1.5),
+            cube_mesh,
+            banner_mat,
+            rot,
+        )
+
+
+def spawn_cheval_de_frise(actor_sub, label: str, x: float, y: float, yaw: float, cube_mesh, cyl_mesh, timber_mat):
+    """Compact wooden cheval-de-frise barricade (拒马鹿砦) keeping |X| >= 845 clear."""
+    base_rot = unreal.Rotator(roll=0.0, pitch=0.0, yaw=yaw)
+    spawn_static_shape(
+        actor_sub,
+        f"{label}_Beam",
+        unreal.Vector(x, y, 50.0),
+        unreal.Vector(0.20, 1.75, 0.20),
+        cube_mesh,
+        timber_mat,
+        base_rot,
+    )
+    for idx, dy in enumerate((-56.0, 0.0, 56.0)):
+        spawn_static_shape(
+            actor_sub,
+            f"{label}_StakeA_{idx}",
+            unreal.Vector(x, y + dy, 54.0),
+            unreal.Vector(0.09, 0.09, 1.35),
+            cyl_mesh,
+            timber_mat,
+            unreal.Rotator(roll=30.0, pitch=0.0, yaw=yaw),
+        )
+        spawn_static_shape(
+            actor_sub,
+            f"{label}_StakeB_{idx}",
+            unreal.Vector(x, y + dy, 54.0),
+            unreal.Vector(0.09, 0.09, 1.35),
+            cyl_mesh,
+            timber_mat,
+            unreal.Rotator(roll=-30.0, pitch=0.0, yaw=yaw),
+        )
+
+
+def spawn_war_drum_platform(actor_sub, label: str, x: float, y: float, yaw: float, cube_mesh, cyl_mesh, timber_mat, banner_mat):
+    """War drum on timber platform (战鼓台) sized cleanly for Wu Chao depot flanks."""
+    rot = unreal.Rotator(roll=0.0, pitch=0.0, yaw=yaw)
+    spawn_static_shape(
+        actor_sub,
+        f"{label}_Deck",
+        unreal.Vector(x, y, 22.0),
+        unreal.Vector(0.72, 1.35, 0.44),
+        cube_mesh,
+        timber_mat,
+        rot,
+    )
+    for post_tag, py_off in (("S", -44.0), ("N", 44.0)):
+        spawn_static_shape(
+            actor_sub,
+            f"{label}_Stand_{post_tag}",
+            unreal.Vector(x, y + py_off, 80.0),
+            unreal.Vector(0.12, 0.12, 0.92),
+            cube_mesh,
+            timber_mat,
+            rot,
+        )
+    spawn_static_shape(
+        actor_sub,
+        f"{label}_DrumBody",
+        unreal.Vector(x, y, 118.0),
+        unreal.Vector(0.64, 0.64, 0.80),
+        cyl_mesh,
+        banner_mat,
+        unreal.Rotator(roll=0.0, pitch=90.0, yaw=yaw),
+    )
+
+
+def spawn_weapon_rack(actor_sub, label: str, x: float, y: float, yaw: float, cube_mesh, cyl_mesh, timber_mat, stone_mat):
+    """Timber weapon rack with spears/halberds (兵器架) tucked along depot walls."""
+    rot = unreal.Rotator(roll=0.0, pitch=0.0, yaw=yaw)
+    for post_tag, py_off in (("S", -64.0), ("N", 64.0)):
+        spawn_static_shape(
+            actor_sub,
+            f"{label}_Post_{post_tag}",
+            unreal.Vector(x, y + py_off, 70.0),
+            unreal.Vector(0.12, 0.12, 1.4),
+            cube_mesh,
+            timber_mat,
+            rot,
+        )
+    spawn_static_shape(
+        actor_sub,
+        f"{label}_Crossbar",
+        unreal.Vector(x, y, 95.0),
+        unreal.Vector(0.10, 1.42, 0.12),
+        cube_mesh,
+        timber_mat,
+        rot,
+    )
+    for idx, py_off in enumerate((-40.0, -13.0, 13.0, 40.0)):
+        spawn_static_shape(
+            actor_sub,
+            f"{label}_Spear_{idx}",
+            unreal.Vector(x, y + py_off, 108.0),
+            unreal.Vector(0.055, 0.055, 2.1),
+            cyl_mesh,
+            timber_mat,
+            unreal.Rotator(roll=6.0, pitch=0.0, yaw=yaw),
+        )
+        spawn_static_shape(
+            actor_sub,
+            f"{label}_Tip_{idx}",
+            unreal.Vector(x, y + py_off, 218.0),
+            unreal.Vector(0.08, 0.08, 0.26),
+            cube_mesh,
+            stone_mat,
+            unreal.Rotator(roll=6.0, pitch=0.0, yaw=yaw),
+        )
+
+
+def spawn_granary_supply_cluster(actor_sub, label: str, x: float, y: float, yaw: float, cube_mesh, cyl_mesh, timber_mat, canvas_mat):
+    """Rich Wu Chao grain sacks, supply barrels & crates (粮草堆) tucked against walls."""
+    rot = unreal.Rotator(roll=0.0, pitch=0.0, yaw=yaw)
+    spawn_static_shape(
+        actor_sub,
+        f"{label}_CrateA",
+        unreal.Vector(x, y - 46.0, 34.0),
+        unreal.Vector(0.60, 0.78, 0.68),
+        cube_mesh,
+        timber_mat,
+        rot,
+    )
+    spawn_static_shape(
+        actor_sub,
+        f"{label}_BarrelA",
+        unreal.Vector(x, y + 26.0, 42.0),
+        unreal.Vector(0.50, 0.50, 0.84),
+        cyl_mesh,
+        timber_mat,
+        rot,
+    )
+    spawn_static_shape(
+        actor_sub,
+        f"{label}_BarrelB",
+        unreal.Vector(x, y + 84.0, 42.0),
+        unreal.Vector(0.48, 0.48, 0.84),
+        cyl_mesh,
+        timber_mat,
+        rot,
+    )
+    spawn_static_shape(
+        actor_sub,
+        f"{label}_GrainSackTop",
+        unreal.Vector(x, y - 46.0, 86.0),
+        unreal.Vector(0.56, 0.72, 0.38),
+        cube_mesh,
+        canvas_mat,
+        unreal.Rotator(roll=0.0, pitch=0.0, yaw=yaw + 10.0),
+    )
+    spawn_static_shape(
+        actor_sub,
+        f"{label}_GrainSackLow",
+        unreal.Vector(x, y - 114.0, 28.0),
+        unreal.Vector(0.54, 0.64, 0.56),
+        cube_mesh,
+        canvas_mat,
+        unreal.Rotator(roll=0.0, pitch=0.0, yaw=yaw - 12.0),
+    )
+
+
+def spawn_sideline_banner(actor_sub, label: str, x: float, y: float, flag_dir_x: float, cube_mesh, cyl_mesh, timber_mat, banner_mat):
+    """Sideline depot war banner with 'Banner' in flag label for wind animation."""
+    spawn_static_shape(
+        actor_sub,
+        f"{label}_Pole",
+        unreal.Vector(x, y, 220.0),
+        unreal.Vector(0.13, 0.13, 4.4),
+        cyl_mesh,
+        timber_mat,
+    )
+    spawn_static_shape(
+        actor_sub,
+        f"{label}_Banner",
+        unreal.Vector(x + flag_dir_x * 40.0, y, 345.0),
+        unreal.Vector(0.76, 0.08, 1.50),
+        cube_mesh,
+        banner_mat,
+    )
+
+
 def build_ch2_night_raid_map(assets):
     ensure_dir(MAP_DIR)
 
@@ -419,6 +698,75 @@ def build_ch2_night_raid_map(assets):
         )
 
     # ------------------------------------------------------------------
+    # Distant Horizon Mountain Ridges (16) & 2 Ridge Watchtowers
+    # ------------------------------------------------------------------
+    spawn_distant_mountains_and_watchtowers(
+        actor_sub, cube_mesh, cyl_mesh, cone_mesh, stone_mat, earth_mat, timber_mat, banner_mat
+    )
+
+    # ------------------------------------------------------------------
+    # Sideline Ancient War Camp & Wu Chao Supply Depot Props (|X| >= 860)
+    # ------------------------------------------------------------------
+    # 1. Wooden Chevaux-de-frise / Barricades (拒马鹿砦)
+    for label, cx, cy, cyaw in [
+        ("ChevalDeFrise_C1_W", -885.0, 220.0, 5.0),
+        ("ChevalDeFrise_C1_E", 885.0, 220.0, -5.0),
+        ("ChevalDeFrise_OuterGate_W", -885.0, 740.0, 8.0),
+        ("ChevalDeFrise_OuterGate_E", 885.0, 740.0, -8.0),
+        ("ChevalDeFrise_C2_W", -885.0, 1280.0, 5.0),
+        ("ChevalDeFrise_C2_E", 885.0, 1280.0, -5.0),
+        ("ChevalDeFrise_InnerGate_W", -885.0, 2340.0, 8.0),
+        ("ChevalDeFrise_InnerGate_E", 885.0, 2340.0, -8.0),
+    ]:
+        spawn_cheval_de_frise(actor_sub, label, cx, cy, cyaw, cube_mesh, cyl_mesh, timber_mat)
+
+    # 2. War Drums on Platforms (战鼓台) near Banner Courtyard & Wu Chao Command Tent
+    for label, dx, dy, dyaw in [
+        ("WarDrumPlatform_Banner_W", -885.0, 1920.0, 0.0),
+        ("WarDrumPlatform_Banner_E", 885.0, 1920.0, 180.0),
+        ("WarDrumPlatform_Tent_W", -885.0, 3680.0, 0.0),
+        ("WarDrumPlatform_Tent_E", 885.0, 3680.0, 180.0),
+    ]:
+        spawn_war_drum_platform(actor_sub, label, dx, dy, dyaw, cube_mesh, cyl_mesh, timber_mat, banner_mat)
+
+    # 3. Weapon Racks (兵器架) tucked tightly against depot palisades
+    for label, rx, ry, ryaw in [
+        ("WeaponRack_C1_W", -905.0, -140.0, 0.0),
+        ("WeaponRack_C1_E", 905.0, -140.0, 180.0),
+        ("WeaponRack_C2_W", -905.0, 1600.0, 0.0),
+        ("WeaponRack_C2_E", 905.0, 1600.0, 180.0),
+        ("WeaponRack_C3_W", -905.0, 2860.0, 0.0),
+        ("WeaponRack_C3_E", 905.0, 2860.0, 180.0),
+    ]:
+        spawn_weapon_rack(actor_sub, label, rx, ry, ryaw, cube_mesh, cyl_mesh, timber_mat, stone_mat)
+
+    # 4. Rich Wu Chao Grain Sacks, Barrels & Crates (粮草堆) along depot walls & storehouses
+    for label, sx, sy, syaw in [
+        ("WuChaoSupply_C1_S_W", -890.0, 40.0, 4.0),
+        ("WuChaoSupply_C1_S_E", 890.0, 40.0, -4.0),
+        ("WuChaoSupply_C1_N_W", -890.0, 500.0, -5.0),
+        ("WuChaoSupply_C1_N_E", 890.0, 500.0, 5.0),
+        ("WuChaoSupply_C2_S_W", -890.0, 1100.0, 6.0),
+        ("WuChaoSupply_C2_S_E", 890.0, 1100.0, -6.0),
+        ("WuChaoSupply_C2_N_W", -890.0, 2120.0, -4.0),
+        ("WuChaoSupply_C2_N_E", 890.0, 2120.0, 4.0),
+        ("WuChaoSupply_C3_W", -890.0, 3280.0, 5.0),
+        ("WuChaoSupply_C3_E", 890.0, 3280.0, -5.0),
+    ]:
+        spawn_granary_supply_cluster(actor_sub, label, sx, sy, syaw, cube_mesh, cyl_mesh, timber_mat, canvas_mat)
+
+    # 5. Sideline Depot War Banners (label contains 'Banner' for wind animation)
+    for label, bx, by, fdir in [
+        ("SidelineDepot_C1_W", -910.0, 360.0, 1.0),
+        ("SidelineDepot_C1_E", 910.0, 360.0, -1.0),
+        ("SidelineDepot_C2_W", -910.0, 1760.0, 1.0),
+        ("SidelineDepot_C2_E", 910.0, 1760.0, -1.0),
+        ("SidelineDepot_C3_W", -910.0, 3920.0, 1.0),
+        ("SidelineDepot_C3_E", 910.0, 3920.0, -1.0),
+    ]:
+        spawn_sideline_banner(actor_sub, label, bx, by, fdir, cube_mesh, cyl_mesh, timber_mat, banner_mat)
+
+    # ------------------------------------------------------------------
     # Camp Gates (rotated yaw=90 so local Y doorway aligns with world X)
     # ------------------------------------------------------------------
     gate_class = assets["BP_CampGate"].generated_class()
@@ -438,6 +786,21 @@ def build_ch2_night_raid_map(assets):
     director.set_actor_label("PoyingStageDirector")
     director.set_editor_property("outer_camp_gate", outer_gate)
     director.set_editor_property("inner_camp_gate", inner_gate)
+
+    # ------------------------------------------------------------------
+    # Battle Atmosphere Actor (wind-swaying banners & intense burning-granary embers)
+    # ------------------------------------------------------------------
+    atmo_cls = unreal.load_class(None, "/Script/Poying.PoyingBattleAtmosphereActor")
+    if atmo_cls:
+        atmo_actor = actor_sub.spawn_actor_from_class(atmo_cls, unreal.Vector(0.0, 1500.0, 100.0))
+        atmo_actor.set_actor_label("BattleAtmosphere")
+        try:
+            atmo_actor.set_editor_property("ember_count", 44)
+        except Exception as exc:
+            unreal.log_warning(f"[build_ch2_night_raid] BattleAtmosphere ember_count skipped: {exc}")
+        unreal.log("[build_ch2_night_raid] Spawned APoyingBattleAtmosphereActor as BattleAtmosphere (ember_count=44)")
+    else:
+        unreal.log_warning("[build_ch2_night_raid] /Script/Poying.PoyingBattleAtmosphereActor not found; skipping")
 
     # ------------------------------------------------------------------
     # Atmospheric Moonlit Night Lighting (100% movable -> zero unbuilt lighting)

@@ -257,6 +257,43 @@ void UPoyingTitleWidget::BuildDefaultLayout()
         }
     }
 
+    if (UBorder* GrandHulaoGoldFrame = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("StartGrandHulaoPassGoldFrame")))
+    {
+        GrandHulaoGoldFrame->SetBrushColor(FLinearColor(0.95f, 0.78f, 0.28f, 0.96f));
+        GrandHulaoGoldFrame->SetPadding(FMargin(2.f));
+
+        if (UButton* GrandHulaoBtn = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("StartGrandHulaoPassButton")))
+        {
+            FButtonStyle GrandStyle = GrandHulaoBtn->GetStyle();
+            GrandStyle.Normal.DrawAs = ESlateBrushDrawType::Box;
+            GrandStyle.Normal.TintColor = FSlateColor(FLinearColor(0.42f, 0.09f, 0.07f, 0.98f));
+            GrandStyle.Hovered.DrawAs = ESlateBrushDrawType::Box;
+            GrandStyle.Hovered.TintColor = FSlateColor(FLinearColor(0.64f, 0.16f, 0.09f, 1.0f));
+            GrandStyle.Pressed.DrawAs = ESlateBrushDrawType::Box;
+            GrandStyle.Pressed.TintColor = FSlateColor(FLinearColor(0.76f, 0.24f, 0.10f, 1.0f));
+            GrandStyle.NormalPadding = FMargin(16.f, 14.f);
+            GrandStyle.PressedPadding = FMargin(16.f, 15.f, 16.f, 13.f);
+            GrandHulaoBtn->SetStyle(GrandStyle);
+            GrandHulaoBtn->SetBackgroundColor(FLinearColor::White);
+
+            if (UTextBlock* GrandLabel = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("StartGrandHulaoPassButton_Label")))
+            {
+                StylePauseText(GrandLabel, 20, true, FLinearColor(1.0f, 0.92f, 0.64f, 1.0f));
+                GrandLabel->SetText(NSLOCTEXT("PoyingTitle", "StartGrandHulaoPass", "史诗大战役 · 虎牢关之战 (600×800m)"));
+                GrandHulaoBtn->SetContent(GrandLabel);
+            }
+
+            GrandHulaoBtn->OnClicked.AddDynamic(this, &UPoyingTitleWidget::OnStartGrandHulaoPassClicked);
+            GrandHulaoGoldFrame->SetContent(GrandHulaoBtn);
+        }
+
+        if (UVerticalBoxSlot* GrandSlot = MenuColumn->AddChildToVerticalBox(GrandHulaoGoldFrame))
+        {
+            GrandSlot->SetHorizontalAlignment(HAlign_Fill);
+            GrandSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 18.f));
+        }
+    }
+
     if (UButton* CampaignBtn = CreatePauseMenuButton(
         WidgetTree,
         MenuColumn,
@@ -301,6 +338,17 @@ void UPoyingTitleWidget::BuildDefaultLayout()
         DrillBtn->OnClicked.AddDynamic(this, &UPoyingTitleWidget::OnStartDrillClicked);
     }
 
+    if (UButton* VfxTestLabBtn = CreatePauseMenuButton(
+        WidgetTree,
+        MenuColumn,
+        TEXT("StartVfxTestLabButton"),
+        NSLOCTEXT("PoyingTitle", "StartVfxTestLab", "特效调试场 · 青龙偃月刀 VFX Lab (F8)"),
+        16.f,
+        false))
+    {
+        VfxTestLabBtn->OnClicked.AddDynamic(this, &UPoyingTitleWidget::OnStartVfxTestLabClicked);
+    }
+
     if (UButton* QuitBtn = CreatePauseMenuButton(
         WidgetTree,
         MenuColumn,
@@ -317,12 +365,17 @@ void UPoyingTitleWidget::BuildDefaultLayout()
         StylePauseText(HintText, 13, false, FLinearColor(0.72f, 0.68f, 0.58f, 0.85f));
         HintText->SetJustification(ETextJustify::Left);
         HintText->SetAutoWrapText(true);
-        HintText->SetText(NSLOCTEXT("PoyingTitle", "ControlHint", "WASD 移动 · 左/右键 轻重连招 · Space 完美闪避 · E 完美弹反 · F 破韧处决 · Q 切换兵器 · M 唤马冲阵"));
+        HintText->SetText(NSLOCTEXT("PoyingTitle", "ControlHint", "WASD 行走 | 按住Shift/Caps 奔跑 | 短按Shift 闪避 | Space 跳跃 | C 挑飞 | J/左键 轻击连斩 | K/右键 重击/瞬华/跳劈 | Q 易武斩 | E 弹反 | F 处决 | M 唤马"));
         if (UVerticalBoxSlot* HintSlot = MenuColumn->AddChildToVerticalBox(HintText))
         {
             HintSlot->SetHorizontalAlignment(HAlign_Fill);
         }
     }
+}
+
+void UPoyingTitleWidget::OnStartGrandHulaoPassClicked()
+{
+    LaunchMapByName(TEXT("L_HulaoPass"));
 }
 
 void UPoyingTitleWidget::OnStartCampaignClicked()
@@ -343,6 +396,11 @@ void UPoyingTitleWidget::OnStartCh3HulaoPassClicked()
 void UPoyingTitleWidget::OnStartDrillClicked()
 {
     LaunchMapByName(TEXT("L_DrillArena"));
+}
+
+void UPoyingTitleWidget::OnStartVfxTestLabClicked()
+{
+    LaunchMapByName(TEXT("L_CombatVFX_Test"));
 }
 
 void UPoyingTitleWidget::OnQuitClicked()
@@ -606,7 +664,7 @@ void UPoyingPauseSettingsWidget::BuildDefaultLayout()
             ControlsText->SetText(NSLOCTEXT(
                 "PoyingMenu",
                 "ControlsSummary",
-                "操练键位：WASD 移动 · 左/右键 轻重连招 · Space 完美闪避 · E 完美弹反 · F 破韧处决 · Q 切换兵器 · M 唤马冲阵"));
+                "操练键位：WASD 行走 | 按住Shift/Caps 奔跑 | 短按Shift 闪避 | Space 跳跃 | C 挑飞 | J/左键 轻击连斩 | K/右键 重击/瞬华/跳劈 | Q 易武斩 | E 弹反 | F 处决 | M 唤马"));
             ControlsBorder->SetContent(ControlsText);
         }
 

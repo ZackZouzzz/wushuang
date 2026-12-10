@@ -427,6 +427,27 @@ void APoyingEnemyCharacter::Tick(float DeltaSeconds)
         KnockdownRemaining = FMath::Max(0.f, KnockdownRemaining - DeltaSeconds);
     }
 
+    // Airborne juggle float gravity: keep launched enemies suspended briefly, then restore 1.0f gravity
+    if (AirJuggleFloatTimer > 0.f)
+    {
+        AirJuggleFloatTimer = FMath::Max(0.f, AirJuggleFloatTimer - DeltaSeconds);
+    }
+    if (UCharacterMovementComponent* EnemyMoveComp = GetCharacterMovement())
+    {
+        const bool bTakingOffFromLaunch = (AirJuggleFloatTimer > 0.72f);
+        if (!IsAlive() || AirJuggleFloatTimer <= 0.f || (!EnemyMoveComp->IsFalling() && !bTakingOffFromLaunch))
+        {
+            if (!FMath::IsNearlyEqual(EnemyMoveComp->GravityScale, 1.0f))
+            {
+                EnemyMoveComp->GravityScale = 1.0f;
+            }
+            if (!IsAlive() || (!EnemyMoveComp->IsFalling() && !bTakingOffFromLaunch))
+            {
+                AirJuggleFloatTimer = 0.f;
+            }
+        }
+    }
+
     // Visual knockdown pitch tilt (-75 deg while knocked down, smoothly recover to 0 deg)
     {
         const float TargetPitch = (KnockdownRemaining > 0.f) ? -75.f : 0.f;
@@ -1041,6 +1062,16 @@ FPoyingHitResult APoyingEnemyCharacter::ReceiveBladeHit(const FPoyingHitRequest&
             LaunchCharacter(LaunchVel, true, LaunchVel.Z > 1.f);
         }
 
+        if (UCharacterMovementComponent* EnemyMoveComp = GetCharacterMovement())
+        {
+            const bool bAlreadyFalling = EnemyMoveComp->IsFalling();
+            if (!Result.bKilled && (Request.LaunchVerticalSpeedCm >= 340.f || bAlreadyFalling))
+            {
+                AirJuggleFloatTimer = 0.85f;
+                EnemyMoveComp->GravityScale = 0.42f;
+            }
+        }
+
         if (EnemyData)
         {
             if (Result.bGuardBroken && EnemyData->GuardBreakMontage)
@@ -1060,6 +1091,11 @@ FPoyingHitResult APoyingEnemyCharacter::ReceiveBladeHit(const FPoyingHitRequest&
 
     if (Result.bKilled)
     {
+        AirJuggleFloatTimer = 0.f;
+        if (UCharacterMovementComponent* EnemyMoveComp = GetCharacterMovement())
+        {
+            EnemyMoveComp->GravityScale = 1.0f;
+        }
         if (UCapsuleComponent* Capsule = GetCapsuleComponent())
         {
             Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -1213,6 +1249,11 @@ void APoyingEnemyCharacter::ReceiveExecutionFinisher(AActor* Attacker, int32 Exe
 
     if (bKilled)
     {
+        AirJuggleFloatTimer = 0.f;
+        if (UCharacterMovementComponent* EnemyMoveComp = GetCharacterMovement())
+        {
+            EnemyMoveComp->GravityScale = 1.0f;
+        }
         if (UCapsuleComponent* Capsule = GetCapsuleComponent())
         {
             Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);

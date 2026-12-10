@@ -1,4 +1,9 @@
 #include "../Source/Poying/Training.h"
+#if __has_include("Core/PoyingComboGraph.h")
+#include "Core/PoyingComboGraph.h"
+#else
+#include "../Source/Poying/Core/PoyingComboGraph.h"
+#endif
 #include <cassert>
 using namespace camp;
 void advance(Training& g, int steps){for(int i=0;i<steps;++i)g.step(1.f/120,{});}
@@ -288,6 +293,108 @@ int main(){
         assert(crowd::canClaimAttackToken(0.f, 1) && !crowd::canClaimAttackToken(0.f, crowd::kMaxActiveAttackers));
         Vec orbit = crowd::computeOrbitStep({0.f, 2.0f}, 2.0f, 0, .5f);
         assert(orbit.length() > .1f);
+    }
+
+    // 17. Core/PoyingComboGraph: 4-Tier Blade Aura Evolution (0, 1, 20, 55, 120 hits + boundaries)
+    {
+        AuraStats s0 = computeAuraStats(0);
+        assert(s0.tier == AuraTier::None && std::abs(s0.extraReachCm) < 1e-4f && std::abs(s0.gapCloseMaxRangeCm - 650.f) < 1e-4f && !s0.spawnHeavyBladeWave);
+
+        AuraStats s1 = computeAuraStats(1);
+        assert(s1.tier == AuraTier::Fierce && std::abs(s1.extraReachCm) < 1e-4f && std::abs(s1.attackSpeedMult - 1.0f) < 1e-4f &&
+               std::abs(s1.gatherPullMult - 1.0f) < 1e-4f && std::abs(s1.gapCloseMaxRangeCm - 650.f) < 1e-4f && !s1.spawnHeavyBladeWave);
+        assert(computeAuraStats(14).tier == AuraTier::Fierce);
+
+        AuraStats s20 = computeAuraStats(20);
+        assert(s20.tier == AuraTier::Brave && std::abs(s20.extraReachCm - 20.f) < 1e-4f && std::abs(s20.attackSpeedMult - 1.08f) < 1e-4f &&
+               std::abs(s20.gatherPullMult - 1.40f) < 1e-4f && std::abs(s20.gapCloseMaxRangeCm - 750.f) < 1e-4f && !s20.spawnHeavyBladeWave);
+        assert(computeAuraStats(15).tier == AuraTier::Brave && computeAuraStats(39).tier == AuraTier::Brave);
+
+        AuraStats s55 = computeAuraStats(55);
+        assert(s55.tier == AuraTier::Blazing && std::abs(s55.extraReachCm - 65.f) < 1e-4f && std::abs(s55.attackSpeedMult - 1.12f) < 1e-4f &&
+               std::abs(s55.gatherPullMult - 1.50f) < 1e-4f && std::abs(s55.gapCloseMaxRangeCm - 780.f) < 1e-4f &&
+               std::abs(s55.poiseDamageMult - 1.15f) < 1e-4f && std::abs(s55.bowlingKnockbackMult - 1.35f) < 1e-4f &&
+               s55.spawnHeavyBladeWave && std::abs(s55.bladeWaveRangeCm - 1000.f) < 1e-4f);
+        assert(computeAuraStats(40).tier == AuraTier::Blazing && computeAuraStats(99).tier == AuraTier::Blazing);
+
+        AuraStats s120 = computeAuraStats(120);
+        assert(s120.tier == AuraTier::Musou && std::abs(s120.extraReachCm - 105.f) < 1e-4f && std::abs(s120.attackSpeedMult - 1.16f) < 1e-4f &&
+               std::abs(s120.gatherPullMult - 1.65f) < 1e-4f && std::abs(s120.gapCloseMaxRangeCm - 820.f) < 1e-4f &&
+               std::abs(s120.poiseDamageMult - 1.35f) < 1e-4f && std::abs(s120.bowlingKnockbackMult - 2.0f) < 1e-4f &&
+               s120.spawnHeavyBladeWave && std::abs(s120.bladeWaveRangeCm - 1200.f) < 1e-4f);
+        assert(computeAuraStats(100).tier == AuraTier::Musou);
+    }
+
+    // 18. Core/PoyingComboGraph: ComboHeatState 4.2s hold, 0.35x sprint preservation, warhorse freeze, -12/s step-down & mid-decay recovery
+    {
+        // Normal 4.2s hold + gradual -12 hits/sec step-down + mid-decay hit recovery
+        ComboHeatState heat{};
+        onComboHitRegistered(heat, 50);
+        assert(heat.comboCount == 50 && std::abs(heat.heatNormalized - 1.0f) < 1e-5f);
+
+        // Mounted warhorse charge freezes heat indefinitely
+        updateComboHeat(heat, 25.0f, false, true);
+        assert(heat.comboCount == 50 && std::abs(heat.heatNormalized - 1.0f) < 1e-5f);
+
+        // Normal idle drain holds full combo for 4.2s without wiping
+        updateComboHeat(heat, 4.0f, false, false);
+        assert(heat.comboCount == 50 && heat.heatNormalized > 0.04f);
+        updateComboHeat(heat, 0.2f, false, false);
+        assert(heat.comboCount == 50 && std::abs(heat.heatNormalized) < 1e-4f);
+
+        // Step-down at 12 hits/sec instead of instant wipe (1.0s -> -12 hits => 38 hits left)
+        updateComboHeat(heat, 0.5f, false, false);
+        assert(heat.comboCount == 44);
+        updateComboHeat(heat, 0.5f, false, false);
+        assert(heat.comboCount == 38);
+
+        // Mid-decay hit immediately restores full heat and preserves remaining 38 combo
+        onComboHitRegistered(heat, 4);
+        assert(heat.comboCount == 42 && std::abs(heat.heatNormalized - 1.0f) < 1e-5f && std::abs(heat.stepDownAccumulator) < 1e-5f);
+
+        // Sprinting toward next enemy pack slows drain to 0.35x (~12.0s hold!)
+        updateComboHeat(heat, 11.5f, true, false);
+        assert(heat.comboCount == 42 && heat.heatNormalized > 0.03f);
+
+        // Letting step-down finish decays cleanly to 0, and resetComboImmediately clears state
+        updateComboHeat(heat, 10.0f, false, false);
+        assert(heat.comboCount == 0 && std::abs(heat.heatNormalized) < 1e-5f);
+        onComboHitRegistered(heat, 15);
+        resetComboImmediately(heat);
+        assert(heat.comboCount == 0 && std::abs(heat.heatNormalized) < 1e-5f);
+    }
+
+    // 19. Core/PoyingComboGraph: 200ms Blade Pulse window, 5-tier Cancel Priority Pyramid & Magnetic Gap-Closer
+    {
+        // Blade Pulse 200ms post-active window [activeEnd, activeEnd + 0.20s]
+        const float activeEnd = 0.35f;
+        assert(isBladePulseWindowOpen(true, 1, 0.35f, activeEnd));
+        assert(isBladePulseWindowOpen(true, 3, 0.48f, activeEnd));
+        assert(isBladePulseWindowOpen(true, 2, 0.55f, activeEnd));
+        assert(!isBladePulseWindowOpen(true, 0, 0.42f, activeEnd));   // Missed swing (0 hits)
+        assert(!isBladePulseWindowOpen(false, 2, 0.42f, activeEnd));  // Not a heavy/C-move
+        assert(!isBladePulseWindowOpen(true, 2, 0.34f, activeEnd));   // Before activeEnd
+        assert(!isBladePulseWindowOpen(true, 2, 0.56f, activeEnd));   // After activeEnd + 0.20s
+
+        // 5-Tier Cancel Priority Pyramid
+        assert(canPriorityCancel(CancelTier::None, CancelTier::LightNormal, false));
+        assert(!canPriorityCancel(CancelTier::LightNormal, CancelTier::HeavyCharge, false)); // Needs hit confirm / active done
+        assert(!canPriorityCancel(CancelTier::LightNormal, CancelTier::LightNormal, true));  // Same tier cannot self-cancel
+        assert(canPriorityCancel(CancelTier::LightNormal, CancelTier::HeavyCharge, true));
+        assert(canPriorityCancel(CancelTier::HeavyCharge, CancelTier::ExBladePulse, true));
+        assert(canPriorityCancel(CancelTier::ExBladePulse, CancelTier::TacticalCancel, true));
+        assert(canPriorityCancel(CancelTier::TacticalCancel, CancelTier::UltimateGuard, true));
+        assert(!canPriorityCancel(CancelTier::TacticalCancel, CancelTier::HeavyCharge, true)); // Cannot downgrade
+        assert(!canPriorityCancel(CancelTier::UltimateGuard, CancelTier::TacticalCancel, true));
+
+        // Magnetic Gap-Closer slide calculation
+        assert(std::abs(computeGapCloserSlideCm(180.f)) < 1e-4f);
+        assert(std::abs(computeGapCloserSlideCm(210.f)) < 1e-4f);
+        assert(std::abs(computeGapCloserSlideCm(400.f) - 255.f) < 1e-4f);
+        assert(std::abs(computeGapCloserSlideCm(650.f) - 505.f) < 1e-4f);
+        assert(std::abs(computeGapCloserSlideCm(680.f)) < 1e-4f);
+        // Extended range with Musou AuraTier (maxRangeCm = 820cm)
+        assert(std::abs(computeGapCloserSlideCm(780.f, 210.f, computeAuraStats(120).gapCloseMaxRangeCm) - 635.f) < 1e-4f);
     }
 
     return 0;

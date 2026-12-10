@@ -25,6 +25,7 @@ void UPoyingAudioComponent::BeginPlay()
             CombatComp->OnSwingStarted.AddDynamic(this, &UPoyingAudioComponent::HandleSwingStarted);
             CombatComp->OnHitConfirmed.AddDynamic(this, &UPoyingAudioComponent::HandleHitConfirmed);
             CombatComp->OnCalloutTriggered.AddDynamic(this, &UPoyingAudioComponent::HandleCalloutTriggered);
+            CombatComp->OnBladePulseWindowChanged.AddDynamic(this, &UPoyingAudioComponent::HandleBladePulseWindowChanged);
         }
     }
 
@@ -33,6 +34,19 @@ void UPoyingAudioComponent::BeginPlay()
         const float BgmVolume = GetEffectiveBgmVolume();
         BgmAudioComp = UGameplayStatics::SpawnSound2D(this, BattleBgmSound.Get(), BgmVolume);
     }
+}
+
+void UPoyingAudioComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    if (CombatComp.IsValid())
+    {
+        CombatComp->OnSwingStarted.RemoveDynamic(this, &UPoyingAudioComponent::HandleSwingStarted);
+        CombatComp->OnHitConfirmed.RemoveDynamic(this, &UPoyingAudioComponent::HandleHitConfirmed);
+        CombatComp->OnCalloutTriggered.RemoveDynamic(this, &UPoyingAudioComponent::HandleCalloutTriggered);
+        CombatComp->OnBladePulseWindowChanged.RemoveDynamic(this, &UPoyingAudioComponent::HandleBladePulseWindowChanged);
+    }
+
+    Super::EndPlay(EndPlayReason);
 }
 
 void UPoyingAudioComponent::HandleSwingStarted(EPoyingMoveType MoveType)
@@ -111,6 +125,28 @@ void UPoyingAudioComponent::HandleCalloutTriggered(EPoyingCalloutType Callout, f
         break;
     default:
         break;
+    }
+}
+
+void UPoyingAudioComponent::HandleBladePulseWindowChanged(bool bWindowOpen)
+{
+    if (!bWindowOpen)
+    {
+        return;
+    }
+
+    const AActor* Owner = GetOwner();
+    if (!Owner)
+    {
+        return;
+    }
+
+    USoundBase* ChimeSound = ParryRingSound
+        ? ParryRingSound.Get()
+        : (BladeSwingSound ? BladeSwingSound.Get() : LightHitSound.Get());
+    if (ChimeSound)
+    {
+        PlayCombatSound(ChimeSound, Owner->GetActorLocation(), 1.62f, 0.40f);
     }
 }
 

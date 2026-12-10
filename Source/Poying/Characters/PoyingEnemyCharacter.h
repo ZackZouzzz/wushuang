@@ -232,6 +232,7 @@ private:
     FVector BossJumpSlamTargetLoc = FVector::ZeroVector;
     bool bBossNextPhase2SpecialIsJumpSlam = true;
     float TimeSinceLastHit = 0.f;
+    float AirJuggleFloatTimer = 0.f;
     bool bChainKnockedThisFlight = false;
     TWeakObjectPtr<UAnimSequence> ActiveEnemyAnim;
 };

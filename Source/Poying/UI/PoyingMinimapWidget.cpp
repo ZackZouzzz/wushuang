@@ -10,9 +10,11 @@
 #include "GameFramework/PlayerController.h"
 #include "Rendering/DrawElements.h"
 #include "Styling/CoreStyle.h"
+#include "World/PoyingBattleOutpost.h"
 #include "World/PoyingBattlePickup.h"
 #include "World/PoyingCampGate.h"
 #include "World/PoyingDestructibleProp.h"
+#include "World/PoyingHulaoBattlefieldManager.h"
 
 namespace
 {
@@ -128,7 +130,16 @@ void UPoyingMinimapWidget::RefreshRadarBlips()
     }
 
     const FVector HeroLoc = TrackedHero->GetActorLocation();
-    const float SafeRange = FMath::Max(RadarRangeCm, 100.f);
+
+    APoyingHulaoBattlefieldManager* HulaoManager = nullptr;
+    for (TActorIterator<APoyingHulaoBattlefieldManager> It(World); It; ++It)
+    {
+        HulaoManager = *It;
+        break;
+    }
+
+    const float ActiveRadarRangeCm = HulaoManager ? 9000.f : RadarRangeCm;
+    const float SafeRange = FMath::Max(ActiveRadarRangeCm, 100.f);
     const float InvRange = 1.f / SafeRange;
 
     // 1. Living enemies (supports 100+ enemies at zero frame cost)
@@ -247,6 +258,40 @@ void UPoyingMinimapWidget::RefreshRadarBlips()
         {
             CachedBlips.Add({ Ratio, EPoyingMinimapBlipType::Pickup, false });
         }
+    }
+
+    // 6. Battlefield Outposts (clamped to radar rim if beyond range so outposts are always locatable)
+    for (TActorIterator<APoyingBattleOutpost> It(World); It; ++It)
+    {
+        APoyingBattleOutpost* Outpost = *It;
+        if (!IsValid(Outpost))
+        {
+            continue;
+        }
+
+        const FVector Delta = Outpost->GetActorLocation() - HeroLoc;
+        FVector2D Ratio(Delta.X * InvRange, Delta.Y * InvRange);
+        if (Ratio.SizeSquared() > 1.f)
+        {
+            Ratio = Ratio.GetSafeNormal() * 0.92f;
+        }
+
+        const EPoyingMinimapBlipType OutpostType = Outpost->IsCaptured()
+            ? EPoyingMinimapBlipType::OutpostAlly
+            : EPoyingMinimapBlipType::OutpostEnemy;
+        CachedBlips.Add({ Ratio, OutpostType, false });
+    }
+
+    // 7. Hulao Pass Objective Waypoint (rim-clamped so the player always knows which direction to ride)
+    if (HulaoManager && !HulaoManager->IsVictory())
+    {
+        const FVector ObjectiveDelta = HulaoManager->GetCurrentObjectiveLocation() - HeroLoc;
+        FVector2D ObjectiveRatio(ObjectiveDelta.X * InvRange, ObjectiveDelta.Y * InvRange);
+        if (ObjectiveRatio.SizeSquared() > 1.f)
+        {
+            ObjectiveRatio = ObjectiveRatio.GetSafeNormal() * 0.94f;
+        }
+        CachedBlips.Add({ ObjectiveRatio, EPoyingMinimapBlipType::ObjectiveWaypoint, false });
     }
 }
 
@@ -427,6 +472,104 @@ int32 UPoyingMinimapWidget::NativePaint(
                 ScreenPos - FVector2D(0.75f, 0.75f),
                 FVector2D(1.5f, 1.5f),
                 FLinearColor(1.0f, 0.94f, 0.52f, 1.0f));
+            break;
+        }
+
+        case EPoyingMinimapBlipType::OutpostEnemy:
+            // Dark border (9x9) + bold 7x7 crimson-amber square
+            DrawFilledBox(
+                OutDrawElements,
+                BlipLayer,
+                AllottedGeometry,
+                WhiteBrush,
+                ScreenPos - FVector2D(4.5f, 4.5f),
+                FVector2D(9.f, 9.f),
+                FLinearColor(0.06f, 0.02f, 0.02f, 0.95f));
+            DrawFilledBox(
+                OutDrawElements,
+                BlipLayer,
+                AllottedGeometry,
+                WhiteBrush,
+                ScreenPos - FVector2D(3.5f, 3.5f),
+                FVector2D(7.f, 7.f),
+                FLinearColor(0.96f, 0.28f, 0.14f, 1.0f));
+            DrawFilledBox(
+                OutDrawElements,
+                BlipLayer,
+                AllottedGeometry,
+                WhiteBrush,
+                ScreenPos - FVector2D(1.5f, 1.5f),
+                FVector2D(3.f, 3.f),
+                FLinearColor(1.0f, 0.72f, 0.20f, 0.95f));
+            break;
+
+        case EPoyingMinimapBlipType::OutpostAlly:
+            // Gold border (9x9) + bold 7x7 sky-blue square + white center
+            DrawFilledBox(
+                OutDrawElements,
+                BlipLayer,
+                AllottedGeometry,
+                WhiteBrush,
+                ScreenPos - FVector2D(4.5f, 4.5f),
+                FVector2D(9.f, 9.f),
+                FLinearColor(0.96f, 0.80f, 0.28f, 0.96f));
+            DrawFilledBox(
+                OutDrawElements,
+                BlipLayer,
+                AllottedGeometry,
+                WhiteBrush,
+                ScreenPos - FVector2D(3.5f, 3.5f),
+                FVector2D(7.f, 7.f),
+                FLinearColor(0.24f, 0.78f, 1.0f, 1.0f));
+            DrawFilledBox(
+                OutDrawElements,
+                BlipLayer,
+                AllottedGeometry,
+                WhiteBrush,
+                ScreenPos - FVector2D(1.5f, 1.5f),
+                FVector2D(3.f, 3.f),
+                FLinearColor(1.0f, 1.0f, 1.0f, 0.98f));
+            break;
+
+        case EPoyingMinimapBlipType::ObjectiveWaypoint:
+        {
+            // Vivid pulsing gold diamond/star (9x9 px) on the radar or rim
+            const float WaypointR = 4.5f + BossPulse * 1.5f;
+            const FLinearColor WaypointGold(1.0f, 0.90f, 0.22f, 0.85f + BossPulse * 0.15f);
+            const FVector2D WTop(ScreenPos.X, ScreenPos.Y - WaypointR);
+            const FVector2D WRight(ScreenPos.X + WaypointR, ScreenPos.Y);
+            const FVector2D WBottom(ScreenPos.X, ScreenPos.Y + WaypointR);
+            const FVector2D WLeft(ScreenPos.X - WaypointR, ScreenPos.Y);
+            UWidgetBlueprintLibrary::DrawLine(BossCtx, WTop, WRight, WaypointGold, true, 1.8f);
+            UWidgetBlueprintLibrary::DrawLine(BossCtx, WRight, WBottom, WaypointGold, true, 1.8f);
+            UWidgetBlueprintLibrary::DrawLine(BossCtx, WBottom, WLeft, WaypointGold, true, 1.8f);
+            UWidgetBlueprintLibrary::DrawLine(BossCtx, WLeft, WTop, WaypointGold, true, 1.8f);
+
+            // Inner 9x9 star cross + bright white-gold core
+            DrawFilledBox(
+                OutDrawElements,
+                BossLayer,
+                AllottedGeometry,
+                WhiteBrush,
+                ScreenPos - FVector2D(4.5f, 1.f),
+                FVector2D(9.f, 2.f),
+                WaypointGold);
+            DrawFilledBox(
+                OutDrawElements,
+                BossLayer,
+                AllottedGeometry,
+                WhiteBrush,
+                ScreenPos - FVector2D(1.f, 4.5f),
+                FVector2D(2.f, 9.f),
+                WaypointGold);
+            DrawFilledBox(
+                OutDrawElements,
+                BossLayer,
+                AllottedGeometry,
+                WhiteBrush,
+                ScreenPos - FVector2D(1.5f, 1.5f),
+                FVector2D(3.f, 3.f),
+                FLinearColor(1.0f, 0.98f, 0.82f, 1.0f));
             break;
         }
 

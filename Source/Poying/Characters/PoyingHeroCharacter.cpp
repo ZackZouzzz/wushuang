@@ -1,4 +1,5 @@
 #include "Characters/PoyingHeroCharacter.h"
+#include "Animation/AnimInstance.h"
 #include "Animation/AnimSequence.h"
 #include "Blueprint/UserWidget.h"
 #include "Camera/CameraComponent.h"
@@ -31,6 +32,7 @@
 #include "Misc/App.h"
 #include "Platform/PoyingPlatformSubsystem.h"
 #include "UI/PoyingMenuWidgets.h"
+#include "UI/PoyingVfxDebugWidget.h"
 #include "UObject/ConstructorHelpers.h"
 #include "World/PoyingDrillArenaDirector.h"
 #include "World/PoyingStageDirector.h"
@@ -48,8 +50,10 @@ APoyingHeroCharacter::APoyingHeroCharacter()
     {
         MoveComp->bOrientRotationToMovement = true;
         MoveComp->RotationRate = FRotator(0.f, 720.f, 0.f);
-        MoveComp->MaxWalkSpeed = GuandaoMoveSpeedCm;
+        MoveComp->MaxWalkSpeed = WalkSpeedCm;
         MoveComp->BrakingDecelerationWalking = 2400.f;
+        MoveComp->JumpZVelocity = 560.f;
+        MoveComp->AirControl = 0.55f;
     }
 
     CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
@@ -175,10 +179,10 @@ void APoyingHeroCharacter::BeginPlay()
 
     if (USkeletalMeshComponent* SkelMesh = GetMesh())
     {
-        if (SkelMesh->GetSkeletalMeshAsset() != nullptr && (IdleAnim != nullptr || RunAnim != nullptr))
+        if (SkelMesh->GetSkeletalMeshAsset() != nullptr && (IdleAnim != nullptr || WalkAnim != nullptr || RunAnim != nullptr))
         {
             SkelMesh->SetAnimationMode(EAnimationMode::AnimationSingleNode);
-            UAnimSequence* StartAnim = IdleAnim ? IdleAnim.Get() : RunAnim.Get();
+            UAnimSequence* StartAnim = IdleAnim ? IdleAnim.Get() : (WalkAnim ? WalkAnim.Get() : RunAnim.Get());
             SkelMesh->PlayAnimation(StartAnim, true);
             ActivePlayedAnim = StartAnim;
             LastAnimMove = EPoyingMoveType::Idle;
@@ -208,6 +212,12 @@ void APoyingHeroCharacter::BeginPlay()
 
 void APoyingHeroCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+    if (ActiveVfxDebugWidget.IsValid())
+    {
+        ActiveVfxDebugWidget->RemoveFromParent();
+        ActiveVfxDebugWidget.Reset();
+    }
+    ResetAirborneJuggleState();
     if (ExecutionSlowMoRemaining > 0.f)
     {
         ExecutionSlowMoRemaining = 0.f;
@@ -223,6 +233,51 @@ void APoyingHeroCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
         FollowCamera->SetFieldOfView(BaseHeroCameraFov);
     }
     Super::EndPlay(EndPlayReason);
+}
+
+void APoyingHeroCharacter::Landed(const FHitResult& Hit)
+{
+    Super::Landed(Hit);
+    const bool bWasAirPlunging = bAirPlungeActive;
+    ResetAirborneJuggleState();
+
+    if (bWasAirPlunging)
+    {
+        bAirPlungeActive = false;
+        AirPlungeAnimTimer = 0.28f;
+        if (USkeletalMeshComponent* SkelMesh = GetMesh())
+        {
+            if (SkelMesh->GetSkeletalMeshAsset() != nullptr && SkelMesh->GetAnimationMode() == EAnimationMode::AnimationSingleNode)
+            {
+                SkelMesh->SetPlayRate(1.15f);
+            }
+        }
+        if (CombatComponent)
+        {
+            CombatComponent->ExecuteAirPlungeLandingImpact(290.f);
+        }
+    }
+}
+
+void APoyingHeroCharacter::ResetAirborneJuggleState()
+{
+    const bool bHadAirWeaponPose = (AirWeaponPoseTimer > 0.f);
+    bAirPlungeActive = false;
+    AirComboStep = 0;
+    AirHoverTimer = 0.f;
+    AirSlashAnimTimer = 0.f;
+    AirWeaponPoseTimer = 0.f;
+    if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+    {
+        if (!FMath::IsNearlyEqual(MoveComp->GravityScale, 1.0f))
+        {
+            MoveComp->GravityScale = 1.0f;
+        }
+    }
+    if (bHadAirWeaponPose && (!CombatComponent || CombatComponent->GetCurrentMove() == EPoyingMoveType::Idle))
+    {
+        SetWeaponSwingTransform(0.f, 0.f);
+    }
 }
 
 void APoyingHeroCharacter::Tick(float DeltaSeconds)
@@ -252,6 +307,10 @@ void APoyingHeroCharacter::Tick(float DeltaSeconds)
 
     if (APlayerController* PC = Cast<APlayerController>(GetController()))
     {
+        if (PC->WasInputKeyJustPressed(EKeys::F8))
+        {
+            ToggleVfxDebugPanel();
+        }
         if (PC->WasInputKeyJustPressed(EKeys::M))
         {
             ToggleMount();
@@ -260,14 +319,101 @@ void APoyingHeroCharacter::Tick(float DeltaSeconds)
         {
             TryExecuteBrokenEnemy();
         }
+        if (PC->WasInputKeyJustPressed(EKeys::C))
+        {
+            if (bIsMounted)
+            {
+                SetMounted(false);
+            }
+            AttackFollowThroughTimer = 0.f;
+            if (CombatComponent)
+            {
+                CombatComponent->TriggerLauncherUppercut();
+            }
+        }
+        if (PC->WasInputKeyJustPressed(EKeys::SpaceBar))
+        {
+            HandleJump();
+        }
+        if (PC->WasInputKeyJustPressed(EKeys::CapsLock))
+        {
+            bSprintToggled = !bSprintToggled;
+        }
+
+        const bool bShiftHeld = PC->IsInputKeyDown(EKeys::LeftShift) || PC->IsInputKeyDown(EKeys::RightShift);
+        if (bShiftHeld)
+        {
+            ShiftHoldDuration += DeltaSeconds;
+        }
+        else if (ShiftHoldDuration > 0.f)
+        {
+            if (ShiftHoldDuration < 0.22f)
+            {
+                HandleDodge();
+            }
+            ShiftHoldDuration = 0.f;
+        }
+
+        const bool bHasMovement = (GetVelocity().Size2D() > 25.f || !GetPendingMovementInputVector().IsNearlyZero());
+        const bool bNewSprinting = !bIsMounted && (bSprintToggled || (ShiftHoldDuration >= 0.14f && bShiftHeld)) && bHasMovement;
+        if (bNewSprinting != bIsSprinting)
+        {
+            bIsSprinting = bNewSprinting;
+            RefreshMovementSpeed();
+        }
     }
-    if (!IsAlive() && bIsMounted)
+    if (!IsAlive())
     {
-        SetMounted(false);
+        bIsSprinting = false;
+        ShiftHoldDuration = 0.f;
+        ResetAirborneJuggleState();
+        if (bIsMounted)
+        {
+            SetMounted(false);
+        }
     }
+    else if (UCharacterMovementComponent* AirMoveComp = GetCharacterMovement())
+    {
+        if (AirMoveComp->IsFalling())
+        {
+            if (AirHoverTimer > 0.f)
+            {
+                AirHoverTimer = FMath::Max(0.f, AirHoverTimer - DeltaSeconds);
+                if (AirHoverTimer <= 0.f && AirPlungeAnimTimer <= 0.f && !bAirPlungeActive)
+                {
+                    AirMoveComp->GravityScale = 1.0f;
+                }
+            }
+            if (AirWeaponPoseTimer > 0.f)
+            {
+                AirWeaponPoseTimer = FMath::Max(0.f, AirWeaponPoseTimer - DeltaSeconds);
+                if (!CombatComponent || CombatComponent->GetCurrentMove() == EPoyingMoveType::Idle)
+                {
+                    if (AirWeaponPoseTimer <= 0.f)
+                    {
+                        SetWeaponSwingTransform(0.f, 0.f);
+                    }
+                    else
+                    {
+                        const float Alpha = 1.f - FMath::Clamp(AirWeaponPoseTimer / 0.20f, 0.f, 1.f);
+                        const float StartYaw = (AirComboStep == 2) ? 75.f : -75.f;
+                        const float EndYaw = (AirComboStep == 2) ? -75.f : 75.f;
+                        const float PitchDeg = (AirComboStep == 3) ? FMath::Lerp(-16.f, 18.f, Alpha) : -6.f;
+                        SetWeaponSwingTransform(FMath::Lerp(StartYaw, EndYaw, Alpha), PitchDeg);
+                    }
+                }
+            }
+        }
+        else if (!bAirPlungeActive && (AirComboStep != 0 || AirHoverTimer > 0.f || AirSlashAnimTimer > 0.f || !FMath::IsNearlyEqual(AirMoveComp->GravityScale, 1.0f)))
+        {
+            ResetAirborneJuggleState();
+        }
+    }
+
     UpdateMountedCavalry(DeltaSeconds);
     UpdateTrampleCameraShake(DeltaSeconds);
-    if (CombatComponent && CombatComponent->IsComboFeverActive())
+    const int32 AuraTier = CombatComponent ? CombatComponent->GetCurrentAuraTier() : 0;
+    if (CombatComponent && (AuraTier >= 2 || CombatComponent->IsComboFeverActive()))
     {
         FeverAuraDrawTimer += DeltaSeconds;
         if (FeverAuraDrawTimer >= 0.06f)
@@ -277,7 +423,7 @@ void APoyingHeroCharacter::Tick(float DeltaSeconds)
             {
                 const float TimeSec = static_cast<float>(World->GetTimeSeconds());
                 const float Pulse = 0.5f + 0.5f * FMath::Sin(TimeSec * 6.5f);
-                const float OuterRadius = FMath::Lerp(68.f, 80.f, Pulse);
+                const float OuterRadius = FMath::Lerp(68.f, 82.f, Pulse);
                 const float InnerRadius = FMath::Lerp(46.f, 54.f, 1.f - Pulse);
                 const float HalfHeight = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.f;
                 const FVector FeetCenter = GetActorLocation() - FVector(0.f, 0.f, HalfHeight - 6.f);
@@ -286,11 +432,21 @@ void APoyingHeroCharacter::Tick(float DeltaSeconds)
                 const FVector AxisX(FMath::Cos(SwirlAngle), FMath::Sin(SwirlAngle), 0.f);
                 const FVector AxisY(-FMath::Sin(SwirlAngle), FMath::Cos(SwirlAngle), 0.f);
 
-                const FColor CrimsonColor(220, 40, 35);
-                const FColor GoldColor(255, 200, 55);
+                FColor OuterAuraColor(220, 40, 35);
+                FColor InnerAuraColor(255, 200, 55);
+                if (AuraTier >= 4)
+                {
+                    OuterAuraColor = FColor(195, 75, 255);
+                    InnerAuraColor = FColor(255, 228, 110);
+                }
+                else if (AuraTier == 2 && !CombatComponent->IsComboFeverActive())
+                {
+                    OuterAuraColor = FColor(75, 228, 255);
+                    InnerAuraColor = FColor(255, 215, 90);
+                }
 
-                DrawDebugCircle(World, FeetCenter, OuterRadius, 24, CrimsonColor, false, 0.08f, 0, 2.5f, AxisX, AxisY, false);
-                DrawDebugCircle(World, FeetCenter + FVector(0.f, 0.f, 4.f), InnerRadius, 12, GoldColor, false, 0.08f, 0, 1.8f, AxisX, AxisY, false);
+                DrawDebugCircle(World, FeetCenter, OuterRadius, 24, OuterAuraColor, false, 0.08f, 0, 2.5f, AxisX, AxisY, false);
+                DrawDebugCircle(World, FeetCenter + FVector(0.f, 0.f, 4.f), InnerRadius, 12, InnerAuraColor, false, 0.08f, 0, 1.8f, AxisX, AxisY, false);
             }
         }
     }
@@ -395,7 +551,7 @@ void APoyingHeroCharacter::HandleLightAttack()
     const UCharacterMovementComponent* MoveComp = GetCharacterMovement();
     if (MoveComp && MoveComp->IsFalling())
     {
-        TriggerAirborneJumpCleave();
+        PerformMidAirHoverSlash();
         return;
     }
     AttackFollowThroughTimer = 0.f;
@@ -414,10 +570,96 @@ void APoyingHeroCharacter::HandleHeavyAttack()
     if (CombatComponent) CombatComponent->QueueCombatInput(EPoyingCombatInput::Heavy);
 }
 
+void APoyingHeroCharacter::PerformMidAirHoverSlash()
+{
+    if (!IsAlive() || AirComboStep >= 3)
+    {
+        return;
+    }
+
+    UCharacterMovementComponent* MoveComp = GetCharacterMovement();
+    if (!MoveComp || !MoveComp->IsFalling())
+    {
+        return;
+    }
+
+    ++AirComboStep;
+    AttackFollowThroughTimer = 0.f;
+    AirPlungeAnimTimer = 0.f;
+    AirHoverTimer = 0.26f;
+    AirSlashAnimTimer = 0.28f;
+    AirWeaponPoseTimer = 0.20f;
+
+    MoveComp->GravityScale = 0.22f;
+    if (MoveComp->Velocity.Z < 65.0)
+    {
+        MoveComp->Velocity.Z = 65.0;
+    }
+
+    AActor* AirSnapTarget = GetHardLockTarget();
+    if (!AirSnapTarget)
+    {
+        AirSnapTarget = FindSoftLockTarget(420.f, 70.f);
+    }
+    if (AirSnapTarget)
+    {
+        const FVector ToTarget2D = (AirSnapTarget->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
+        if (!ToTarget2D.IsNearlyZero())
+        {
+            SetActorRotation(ToTarget2D.Rotation());
+        }
+    }
+
+    UAnimSequence* AirSlashAnim = nullptr;
+    if (AirComboStep == 1)
+    {
+        AirSlashAnim = LightAttackAnim ? LightAttackAnim.Get() : HeavyAttackAnim.Get();
+    }
+    else if (AirComboStep == 2)
+    {
+        AirSlashAnim = LightAttackAnim2 ? LightAttackAnim2.Get()
+            : (LightAttackAnim ? LightAttackAnim.Get() : HeavyAttackAnim.Get());
+    }
+    else
+    {
+        AirSlashAnim = JumpAttackAnim ? JumpAttackAnim.Get()
+            : (LightAttackAnim3 ? LightAttackAnim3.Get() : HeavyAttackAnim.Get());
+    }
+
+    if (AirSlashAnim)
+    {
+        LastCombatAnim = AirSlashAnim;
+        if (USkeletalMeshComponent* SkelMesh = GetMesh())
+        {
+            if (SkelMesh->GetSkeletalMeshAsset() != nullptr && SkelMesh->GetAnimationMode() == EAnimationMode::AnimationSingleNode)
+            {
+                SkelMesh->PlayAnimation(AirSlashAnim, false);
+                SkelMesh->SetPlayRate(1.30f);
+                ActivePlayedAnim = AirSlashAnim;
+            }
+        }
+    }
+
+    if (CombatComponent)
+    {
+        CombatComponent->ExecuteMidAirHoverSlashSweep(AirComboStep, 270.f);
+    }
+}
+
 void APoyingHeroCharacter::TriggerAirborneJumpCleave()
 {
+    const bool bWasAlreadyPlunging = bAirPlungeActive;
+    bAirPlungeActive = true;
+    AirPlungeAnimTimer = 1.25f;
     AttackFollowThroughTimer = 0.f;
-    if (AirPlungeAnimTimer <= 0.f)
+    AirHoverTimer = 0.f;
+    AirSlashAnimTimer = 0.f;
+    AirWeaponPoseTimer = 0.f;
+    if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+    {
+        MoveComp->GravityScale = 1.6f;
+    }
+    if (!bWasAlreadyPlunging)
     {
         FVector Forward = GetActorForwardVector().GetSafeNormal2D();
         if (Forward.IsNearlyZero())
@@ -425,7 +667,21 @@ void APoyingHeroCharacter::TriggerAirborneJumpCleave()
             Forward = FVector::ForwardVector;
         }
         LaunchCharacter(Forward * 260.f + FVector(0.f, 0.f, -920.f), false, true);
-        AirPlungeAnimTimer = 0.45f;
+
+        if (USkeletalMeshComponent* SkelMesh = GetMesh())
+        {
+            if (SkelMesh->GetSkeletalMeshAsset() != nullptr && SkelMesh->GetAnimationMode() == EAnimationMode::AnimationSingleNode)
+            {
+                UAnimSequence* PlungeAnim = JumpAttackAnim ? JumpAttackAnim.Get()
+                    : (HeavyAttackAnim ? HeavyAttackAnim.Get() : LightAttackAnim.Get());
+                if (PlungeAnim)
+                {
+                    SkelMesh->PlayAnimation(PlungeAnim, false);
+                    SkelMesh->SetPlayRate(0.52f);
+                    ActivePlayedAnim = PlungeAnim;
+                }
+            }
+        }
     }
     if (CombatComponent)
     {
@@ -433,10 +689,91 @@ void APoyingHeroCharacter::TriggerAirborneJumpCleave()
     }
 }
 
-void APoyingHeroCharacter::HandleDodge()
+void APoyingHeroCharacter::HandleJump()
 {
+    if (LastJumpHandledFrame == GFrameCounter || !IsAlive())
+    {
+        return;
+    }
+    LastJumpHandledFrame = GFrameCounter;
+
+    if (bIsMounted)
+    {
+        SetMounted(false);
+    }
+
+    UCharacterMovementComponent* MoveComp = GetCharacterMovement();
+    if (!MoveComp || MoveComp->IsFalling())
+    {
+        return;
+    }
+
     AttackFollowThroughTimer = 0.f;
     AirPlungeAnimTimer = 0.f;
+    bAirPlungeActive = false;
+
+    if (CombatComponent && CombatComponent->IsLaunchFollowWindowOpen() && CombatComponent->TryTriggerLaunchChaseJump())
+    {
+        ResetAirborneJuggleState();
+        if (USkeletalMeshComponent* SkelMesh = GetMesh())
+        {
+            if (SkelMesh->GetSkeletalMeshAsset() != nullptr && SkelMesh->GetAnimationMode() == EAnimationMode::AnimationSingleNode)
+            {
+                UAnimSequence* LeapAnim = JumpAttackAnim ? JumpAttackAnim.Get()
+                    : (DodgeAnim ? DodgeAnim.Get() : RunAnim.Get());
+                if (LeapAnim)
+                {
+                    SkelMesh->PlayAnimation(LeapAnim, false);
+                    SkelMesh->SetPlayRate(1.15f);
+                    ActivePlayedAnim = LeapAnim;
+                }
+            }
+        }
+        return;
+    }
+
+    if (CombatComponent &&
+        CombatComponent->GetCurrentMove() != EPoyingMoveType::Idle &&
+        CombatComponent->GetCurrentMove() != EPoyingMoveType::Musou)
+    {
+        if (USkeletalMeshComponent* SkelMesh = GetMesh())
+        {
+            if (UAnimInstance* AnimInst = SkelMesh->GetAnimInstance())
+            {
+                AnimInst->Montage_Stop(0.05f);
+            }
+        }
+        CombatComponent->OnMoveMontageEnded();
+    }
+
+    ResetAirborneJuggleState();
+    LaunchCharacter(FVector(0.f, 0.f, 540.f), false, true);
+}
+
+void APoyingHeroCharacter::HandleDodge()
+{
+    if (APlayerController* PC = Cast<APlayerController>(GetController()))
+    {
+        if (PC->IsInputKeyDown(EKeys::LeftShift) || PC->IsInputKeyDown(EKeys::RightShift))
+        {
+            return;
+        }
+        if (PC->IsInputKeyDown(EKeys::SpaceBar))
+        {
+            HandleJump();
+            return;
+        }
+    }
+
+    if (LastDodgeHandledFrame == GFrameCounter || !IsAlive())
+    {
+        return;
+    }
+    LastDodgeHandledFrame = GFrameCounter;
+
+    AttackFollowThroughTimer = 0.f;
+    AirPlungeAnimTimer = 0.f;
+    bAirPlungeActive = false;
     if (CombatComponent) CombatComponent->QueueCombatInput(EPoyingCombatInput::Dodge);
 }
 
@@ -514,18 +851,92 @@ void APoyingHeroCharacter::HandleTogglePause()
             ActivePauseWidget->RemoveFromParent();
             ActivePauseWidget.Reset();
         }
-        PC->bShowMouseCursor = false;
-        const FInputModeGameOnly InputMode;
+        if (!ActiveVfxDebugWidget.IsValid() || !ActiveVfxDebugWidget->IsInViewport())
+        {
+            PC->bShowMouseCursor = false;
+            const FInputModeGameOnly InputMode;
+            PC->SetInputMode(InputMode);
+        }
+    }
+}
+
+void APoyingHeroCharacter::ToggleVfxDebugPanel()
+{
+    APlayerController* PC = Cast<APlayerController>(GetController());
+    if (!PC)
+    {
+        return;
+    }
+
+    if (ActiveVfxDebugWidget.IsValid() && ActiveVfxDebugWidget->IsInViewport())
+    {
+        ActiveVfxDebugWidget->RemoveFromParent();
+        ActiveVfxDebugWidget.Reset();
+
+        if (!UGameplayStatics::IsGamePaused(this))
+        {
+            PC->bShowMouseCursor = false;
+            const FInputModeGameOnly InputMode;
+            PC->SetInputMode(InputMode);
+        }
+        return;
+    }
+
+    ActiveVfxDebugWidget.Reset();
+    if (UPoyingVfxDebugWidget* DebugWidget = CreateWidget<UPoyingVfxDebugWidget>(PC, UPoyingVfxDebugWidget::StaticClass()))
+    {
+        DebugWidget->BindTargetVfxComponent(VfxComponent.Get());
+        DebugWidget->AddToViewport(80);
+        ActiveVfxDebugWidget = DebugWidget;
+
+        PC->bShowMouseCursor = true;
+        FInputModeGameAndUI InputMode;
+        InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+        InputMode.SetHideCursorDuringCapture(false);
         PC->SetInputMode(InputMode);
     }
 }
 
 void APoyingHeroCharacter::ToggleWeaponStyle()
 {
+    if (!IsAlive())
+    {
+        return;
+    }
+
+    const bool bShouldTriggerSwitchCancel = CombatComponent &&
+        (CombatComponent->GetCurrentMove() != EPoyingMoveType::Idle ||
+         AttackFollowThroughTimer > 0.f ||
+         CombatComponent->IsBladePulseWindowOpen());
+
     WeaponStyle = (WeaponStyle == EPoyingWeaponStyle::Guandao)
         ? EPoyingWeaponStyle::TwinHalberd
         : EPoyingWeaponStyle::Guandao;
     ApplyActiveWeaponSetup();
+
+    if (bShouldTriggerSwitchCancel && CombatComponent)
+    {
+        if (CombatComponent->TriggerSwitchCancelAttack())
+        {
+            AttackFollowThroughTimer = 0.32f;
+            if (USkeletalMeshComponent* SkelMesh = GetMesh())
+            {
+                if (SkelMesh->GetSkeletalMeshAsset() != nullptr && SkelMesh->GetAnimationMode() == EAnimationMode::AnimationSingleNode)
+                {
+                    UAnimSequence* SwitchSpinAnim = GuardBreakAnim ? GuardBreakAnim.Get()
+                        : (LightAttackAnim3 ? LightAttackAnim3.Get()
+                            : (HeavyAttackAnim ? HeavyAttackAnim.Get() : LightAttackAnim.Get()));
+                    if (SwitchSpinAnim)
+                    {
+                        LastCombatAnim = SwitchSpinAnim;
+                        SkelMesh->PlayAnimation(SwitchSpinAnim, false);
+                        SkelMesh->SetPlayRate(1.38f);
+                        ActivePlayedAnim = SwitchSpinAnim;
+                    }
+                }
+            }
+        }
+    }
 }
 
 void APoyingHeroCharacter::ApplyActiveWeaponSetup()
@@ -594,7 +1005,9 @@ void APoyingHeroCharacter::RefreshMovementSpeed()
 {
     if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
     {
-        const float EffectiveBaseSpeed = bIsMounted ? MountedMoveSpeedCm : BaseMoveSpeedCm;
+        const float EffectiveBaseSpeed = bIsMounted
+            ? MountedMoveSpeedCm
+            : (bIsSprinting ? SprintSpeedCm : WalkSpeedCm);
         const bool bFever = CombatComponent && CombatComponent->IsComboFeverActive();
         MoveComp->MaxWalkSpeed = EffectiveBaseSpeed * (bFever ? 1.10f : 1.0f);
     }
@@ -624,6 +1037,7 @@ void APoyingHeroCharacter::SetMounted(bool bNewMounted)
         return;
     }
 
+    ResetAirborneJuggleState();
     bIsMounted = bNewMounted;
     GallopAnimPhase = 0.f;
     HoofDustTimer = 0.f;
@@ -1036,9 +1450,14 @@ void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
     {
         AirPlungeAnimTimer = FMath::Max(0.f, AirPlungeAnimTimer - DeltaSeconds);
     }
+    if (AirSlashAnimTimer > 0.f)
+    {
+        AirSlashAnimTimer = FMath::Max(0.f, AirSlashAnimTimer - DeltaSeconds);
+    }
 
     const EPoyingMoveType CurrentMove = CombatComponent ? CombatComponent->GetCurrentMove() : EPoyingMoveType::Idle;
     const float Speed2D = static_cast<float>(GetVelocity().Size2D());
+    const bool bHasMoveInput = !GetPendingMovementInputVector().IsNearlyZero();
     const UCharacterMovementComponent* MoveComp = GetCharacterMovement();
     const bool bIsFalling = (MoveComp != nullptr && MoveComp->IsFalling());
     const bool bIsDodging = (CurrentMove == EPoyingMoveType::Dodge);
@@ -1047,6 +1466,7 @@ void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
     const bool bInSuperArmor = bPlayingExecution || (CurrentMove == EPoyingMoveType::Musou) || (CombatComponent && CombatComponent->HasSuperArmor());
     const bool bPlayingHitReact = (!bPlayingDeath && !bPlayingExecution && HitReactAnimTimer > 0.f && HitReactAnim != nullptr && !bInSuperArmor);
     const bool bPerformingMove = (CurrentMove != EPoyingMoveType::Idle);
+    const float AuraSpeedMult = CombatComponent ? CombatComponent->GetAuraAttackSpeedMultiplier() : 1.0f;
 
     UAnimSequence* TargetAnim = nullptr;
     bool bLoop = true;
@@ -1056,6 +1476,7 @@ void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
     {
         AttackFollowThroughTimer = 0.f;
         AirPlungeAnimTimer = 0.f;
+        bAirPlungeActive = false;
         LastCombatAnim = nullptr;
         bLoop = false;
         TargetAnim = DeathAnim.Get();
@@ -1065,6 +1486,7 @@ void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
     {
         AttackFollowThroughTimer = 0.f;
         AirPlungeAnimTimer = 0.f;
+        bAirPlungeActive = false;
         LastCombatAnim = nullptr;
         bLoop = false;
         TargetAnim = MusouAnim ? MusouAnim.Get() : (GuardBreakAnim ? GuardBreakAnim.Get() : (HeavyAttackAnim ? HeavyAttackAnim.Get() : LightAttackAnim.Get()));
@@ -1074,24 +1496,56 @@ void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
     {
         AttackFollowThroughTimer = 0.f;
         AirPlungeAnimTimer = 0.f;
+        bAirPlungeActive = false;
         LastCombatAnim = nullptr;
         bLoop = false;
         TargetAnim = HitReactAnim.Get();
         TargetPlayRate = 1.2f;
     }
+    else if (bAirPlungeActive && bIsFalling && !bIsDodging)
+    {
+        AirPlungeAnimTimer = FMath::Max(AirPlungeAnimTimer, 0.28f);
+        AttackFollowThroughTimer = 0.f;
+        bLoop = false;
+        TargetAnim = JumpAttackAnim ? JumpAttackAnim.Get()
+            : (HeavyAttackAnim ? HeavyAttackAnim.Get() : LightAttackAnim.Get());
+        TargetPlayRate = 0.52f;
+    }
     else if (!bPerformingMove)
     {
-        if (AirPlungeAnimTimer > 0.f && Speed2D < 35.f && !bIsDodging)
+        const bool bJustFinishedCombatMove =
+            (LastAnimMove != EPoyingMoveType::Idle &&
+             LastAnimMove != EPoyingMoveType::Dodge &&
+             LastAnimMove != EPoyingMoveType::Guard &&
+             LastAnimMove != EPoyingMoveType::Musou);
+
+        if (bJustFinishedCombatMove && !bIsFalling && AirPlungeAnimTimer <= 0.f && Speed2D < 35.f && !bHasMoveInput && LastCombatAnim != nullptr)
+        {
+            const float AnimLen = LastCombatAnim->GetPlayLength();
+            const float CurPos = SkelMesh->GetPosition();
+            const float SafeRate = FMath::Max(0.5f, LastCombatAnimPlayRate);
+            AttackFollowThroughTimer = FMath::Clamp((AnimLen - CurPos) / SafeRate, 0.28f, 0.90f);
+        }
+
+        if (bIsFalling && AirSlashAnimTimer > 0.f && LastCombatAnim != nullptr)
+        {
+            bLoop = false;
+            TargetPlayRate = 1.30f;
+            TargetAnim = LastCombatAnim.Get();
+        }
+        else if (!bIsFalling && AirPlungeAnimTimer > 0.f && !bIsDodging)
         {
             bLoop = false;
             TargetAnim = JumpAttackAnim ? JumpAttackAnim.Get()
                 : (HeavyAttackAnim ? HeavyAttackAnim.Get() : LightAttackAnim.Get());
+            TargetPlayRate = 1.15f;
         }
-        else if (AttackFollowThroughTimer > 0.f && Speed2D < 35.f && !bIsDodging && LastCombatAnim != nullptr)
+        else if (AttackFollowThroughTimer > 0.f && Speed2D < 35.f && !bHasMoveInput && !bIsFalling && !bIsDodging && LastCombatAnim != nullptr)
         {
             AttackFollowThroughTimer = FMath::Max(0.f, AttackFollowThroughTimer - DeltaSeconds);
             bLoop = false;
             TargetAnim = LastCombatAnim.Get();
+            TargetPlayRate = LastCombatAnimPlayRate;
         }
         else
         {
@@ -1099,13 +1553,31 @@ void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
             AirPlungeAnimTimer = 0.f;
             LastCombatAnim = nullptr;
             bLoop = true;
-            TargetAnim = (Speed2D > 25.f && RunAnim) ? RunAnim.Get() : IdleAnim.Get();
+            if (Speed2D >= 25.f)
+            {
+                if (bIsSprinting || Speed2D >= 360.f)
+                {
+                    TargetAnim = RunAnim ? RunAnim.Get() : (WalkAnim ? WalkAnim.Get() : IdleAnim.Get());
+                    TargetPlayRate = 1.0f;
+                }
+                else
+                {
+                    TargetAnim = WalkAnim ? WalkAnim.Get() : (RunAnim ? RunAnim.Get() : IdleAnim.Get());
+                    TargetPlayRate = FMath::Clamp(Speed2D / 220.f, 0.85f, 1.25f);
+                }
+            }
+            else
+            {
+                TargetAnim = IdleAnim.Get();
+                TargetPlayRate = 1.0f;
+            }
         }
     }
     else if (bIsDodging)
     {
         AttackFollowThroughTimer = 0.f;
         AirPlungeAnimTimer = 0.f;
+        bAirPlungeActive = false;
         LastCombatAnim = nullptr;
         bLoop = false;
         TargetAnim = DodgeAnim ? DodgeAnim.Get() : (RunAnim ? RunAnim.Get() : IdleAnim.Get());
@@ -1131,6 +1603,7 @@ void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
         {
             TargetAnim = JumpAttackAnim ? JumpAttackAnim.Get()
                 : (HeavyAttackAnim ? HeavyAttackAnim.Get() : LightAttackAnim.Get());
+            TargetPlayRate = bIsFalling ? 0.52f : 1.15f;
         }
         else
         {
@@ -1140,36 +1613,43 @@ void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
             case EPoyingMoveType::Light4:
             case EPoyingMoveType::Whirl:
                 TargetAnim = LightAttackAnim ? LightAttackAnim.Get() : HeavyAttackAnim.Get();
+                TargetPlayRate = FMath::Clamp(0.95f * AuraSpeedMult, 0.85f, 1.12f);
                 break;
             case EPoyingMoveType::Return:
             case EPoyingMoveType::Light5:
                 TargetAnim = LightAttackAnim2 ? LightAttackAnim2.Get()
                     : (LightAttackAnim ? LightAttackAnim.Get() : HeavyAttackAnim.Get());
+                TargetPlayRate = FMath::Clamp(0.95f * AuraSpeedMult, 0.85f, 1.12f);
                 break;
             case EPoyingMoveType::Chop:
                 TargetAnim = LightAttackAnim3 ? LightAttackAnim3.Get()
                     : (LightAttackAnim2 ? LightAttackAnim2.Get()
                         : (LightAttackAnim ? LightAttackAnim.Get() : HeavyAttackAnim.Get()));
+                TargetPlayRate = FMath::Clamp(0.95f * AuraSpeedMult, 0.85f, 1.12f);
                 break;
             case EPoyingMoveType::Light6:
                 TargetAnim = GuardBreakAnim ? GuardBreakAnim.Get()
                     : (HeavyAttackAnim ? HeavyAttackAnim.Get()
                         : (LightAttackAnim3 ? LightAttackAnim3.Get() : LightAttackAnim.Get()));
+                TargetPlayRate = FMath::Clamp(0.95f * AuraSpeedMult, 0.85f, 1.12f);
                 break;
             case EPoyingMoveType::AirSlam:
             case EPoyingMoveType::Lift:
             case EPoyingMoveType::C5_LaunchWave:
                 TargetAnim = JumpAttackAnim ? JumpAttackAnim.Get()
                     : (HeavyAttackAnim ? HeavyAttackAnim.Get() : LightAttackAnim.Get());
+                TargetPlayRate = FMath::Clamp(1.00f * AuraSpeedMult, 0.90f, 1.15f);
                 break;
             case EPoyingMoveType::Sweep:
             case EPoyingMoveType::C3_Rush:
             case EPoyingMoveType::C6_Finisher:
                 TargetAnim = GuardBreakAnim ? GuardBreakAnim.Get()
                     : (HeavyAttackAnim ? HeavyAttackAnim.Get() : LightAttackAnim.Get());
+                TargetPlayRate = FMath::Clamp(0.98f * AuraSpeedMult, 0.88f, 1.15f);
                 break;
             default:
                 TargetAnim = LightAttackAnim ? LightAttackAnim.Get() : HeavyAttackAnim.Get();
+                TargetPlayRate = FMath::Clamp(0.95f * AuraSpeedMult, 0.85f, 1.12f);
                 break;
             }
         }
@@ -1177,18 +1657,22 @@ void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
         if (TargetAnim != nullptr)
         {
             LastCombatAnim = TargetAnim;
-            AttackFollowThroughTimer = 0.42f;
+            LastCombatAnimPlayRate = TargetPlayRate;
         }
     }
 
     const bool bAnimChanged = (TargetAnim != ActivePlayedAnim.Get());
     const bool bNewCombatMove = (!bPlayingDeath && !bPlayingExecution && !bPlayingHitReact && CurrentMove != LastAnimMove && CurrentMove != EPoyingMoveType::Idle);
+    const bool bKeepAirPlungePlaying = (bAirPlungeActive && bIsFalling && TargetAnim == ActivePlayedAnim.Get());
 
-    if (TargetAnim && (bAnimChanged || bNewCombatMove))
+    if (TargetAnim && (bAnimChanged || (bNewCombatMove && !bKeepAirPlungePlaying)))
     {
         SkelMesh->PlayAnimation(TargetAnim, bLoop);
-        SkelMesh->SetPlayRate(TargetPlayRate);
         ActivePlayedAnim = TargetAnim;
+    }
+    if (TargetAnim)
+    {
+        SkelMesh->SetPlayRate(TargetPlayRate);
     }
 
     LastAnimMove = CurrentMove;
@@ -1286,6 +1770,7 @@ bool APoyingHeroCharacter::ReceiveEnemyHit(int32 Damage, const FVector& Attacker
         }
     }
 
+    ResetAirborneJuggleState();
     SetCurrentHP(CurrentHP - Damage);
     if (IsAlive())
     {
@@ -1407,7 +1892,8 @@ bool APoyingHeroCharacter::TryExecuteBrokenEnemy()
         return false;
     }
 
-    // Dismount cleanly if mounted
+    // Dismount cleanly if mounted and reset any airborne hover gravity
+    ResetAirborneJuggleState();
     if (bIsMounted)
     {
         SetMounted(false);

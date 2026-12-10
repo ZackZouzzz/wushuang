@@ -18,6 +18,7 @@ public:
     UPoyingAudioComponent();
 
     virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
     UFUNCTION(BlueprintCallable, Category = "Poying|Audio")
     void PlayExecutionSound();
@@ -34,6 +35,9 @@ protected:
 
     UFUNCTION()
     void HandleCalloutTriggered(EPoyingCalloutType Callout, float Duration);
+
+    UFUNCTION()
+    void HandleBladePulseWindowChanged(bool bWindowOpen);
 
     void PlayCombatSound(USoundBase* Sound, const FVector& Location, float PitchOverride = -1.f, float VolumeScale = 1.f) const;
     float GetEffectiveSfxVolume() const;

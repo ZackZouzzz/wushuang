@@ -52,7 +52,7 @@ public:
     UFUNCTION(BlueprintPure, Category = "Poying|Crowd")
     FVector ComputeOrbitMoveTarget(const APoyingEnemyCharacter* Enemy, const FVector& HeroLocation, float OrbitRadiusCm = 240.f) const;
 
-    // 3-tier distance-layered AI/Actor/SkeletalMesh tick & shadow budgeting for 100-enemy crowds.
+    // 4-tier distance-layered AI/Actor/SkeletalMesh tick & shadow budgeting for 600m x 800m grand battlefields (200-500 soldiers).
     UFUNCTION(BlueprintCallable, Category = "Poying|Performance")
     void UpdateCrowdPerformanceBudgets(const FVector& HeroLocation);
 

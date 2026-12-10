@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Core/PoyingCombatTypes.h"
+#include "Core/PoyingComboGraph.h"
 #include "Data/PoyingMoveDataAsset.h"
 #include "Data/PoyingWeaponDataAsset.h"
 #include "PoyingCombatComponent.generated.h"
@@ -41,6 +42,7 @@ enum class EPoyingCalloutType : uint8
 };
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPoyingSwingStarted, EPoyingMoveType, MoveType);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPoyingBladePulseState, bool, bWindowOpen);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnPoyingCalloutTriggered, EPoyingCalloutType, Callout, float, Duration);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnPoyingHitConfirmed, AActor*, Target, int32, Damage, bool, bBlocked);
 
@@ -110,11 +112,50 @@ public:
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
     float GetMoveElapsedSeconds() const { return MoveElapsedSeconds; }
 
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    float GetComboHeatPercent() const;
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsComboHeatPreserved() const;
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsBladePulseWindowOpen() const;
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    int32 GetCurrentAuraTier() const;
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    float GetAuraAttackSpeedMultiplier() const { return CurrentAura.attackSpeedMult; }
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    bool TriggerSwitchCancelAttack();
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    bool TriggerLauncherUppercut();
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool HasLaunchFollowWindow() const { return LaunchFollowWindowTimer > 0.f; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Combat")
+    bool IsLaunchFollowWindowOpen() const { return LaunchFollowWindowTimer > 0.f; }
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    bool TryTriggerLaunchChaseJump();
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    int32 ExecuteMidAirHoverSlashSweep(int32 AirStep, float SweepRadiusCm = 270.f);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    int32 ExecuteAirPlungeLandingImpact(float SlamRadiusCm = 290.f);
+
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
     void ResetComboOnDamage();
 
     UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
     FOnPoyingSwingStarted OnSwingStarted;
+
+    UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
+    FOnPoyingBladePulseState OnBladePulseWindowChanged;
 
     UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
     FOnPoyingCalloutTriggered OnCalloutTriggered;
@@ -136,9 +177,18 @@ protected:
     void TickFallbackMove(float DeltaTime);
     void PerformFallbackSweepArc(const camp::Swing& SwingData, float LoRad, float HiRad, const FColor& TrailColor, float PrevAngleRad, float CurrAngleRad);
     EPoyingMoveType ResolveNextMove(EPoyingMoveType Previous, EPoyingCombatInput InputKey, bool bAirborneNearby) const;
+    void RegisterComboHits(int32 AddedHits = 1);
+    void SetBladePulseWindowState(bool bNewOpen);
+    void RefreshBladePulseWindowState();
+    float GetActivePhaseStartSeconds() const;
+    float GetActivePhaseEndSeconds() const;
+    void SpawnHeavyAuraBladeWave();
+    void SpawnExBurstBladeWave();
 
     static camp::Swing GetSwingDataForMove(EPoyingMoveType InMove, camp::HeroStyle Style);
     static bool IsHeavyCommitMove(EPoyingMoveType InMove);
+    static bool IsHeavyOrChargeMove(EPoyingMoveType InMove);
+    static bool IsGroundedHeavyWaveMove(EPoyingMoveType InMove);
     static camp::Move ToCoreMove(EPoyingMoveType InMove);
     static EPoyingMoveType FromCoreMove(camp::Move InMove);
     static camp::Key ToCoreKey(EPoyingCombatInput InKey);
@@ -184,9 +234,9 @@ private:
 
     EPoyingCombatInput QueuedInput = EPoyingCombatInput::None;
     float InputBufferRemaining = 0.f;
+    float PostAttackRecoveryTimer = 0.f;
     float MoveElapsedSeconds = 0.f;
     float PrevMoveElapsed = 0.f;
-    float ComboTimerRemaining = 0.f;
     float JustDodgeSurgeTimer = 0.f;
     float JustDodgeSlowMoTimer = 0.f;
     float RiposteBuffTimer = 0.f;
@@ -194,6 +244,27 @@ private:
     float KillCamRemainingRealSeconds = 0.f;
     float BaseCameraFov = 75.f;
     float CurrentFovKickOffset = 0.f;
+
+    // Musou Combo System (Wave 2): Dynamic Combo Heat, Gap-Closer, Switch-Cancel, Air Juggle & Blade Pulse EX
+    camp::ComboHeatState ComboHeat{};
+    camp::AuraStats CurrentAura{};
+    float SprintTowardEnemyScanTimer = 0.f;
+    bool bCachedMovingTowardEnemy = false;
+    bool bComboHeatPreserved = false;
+
+    float GapCloseTimer = 0.f;
+    FVector GapCloseVelocity = FVector::ZeroVector;
+
+    float SwitchCancelChainTimer = 0.f;
+    float SwitchCancelWeaponPoseTimer = 0.f;
+    bool bSwitchCancelChainReady = false;
+
+    float LaunchFollowWindowTimer = 0.f;
+
+    bool bBladePulseWindowCurrentlyOpen = false;
+    bool bExBurstUsedThisChain = false;
+    bool bExFinisherActive = false;
+    bool bHeavyWaveSpawnedThisSwing = false;
 
     int32 CurrentSwingHits = 0;
     int32 FallbackMusouPhase = -1;
