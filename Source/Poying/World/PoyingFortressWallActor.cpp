@@ -123,9 +123,12 @@ void APoyingFortressWallActor::RebuildWallInstances()
     const float CrenelCenterZ = SafeHeight + CrenelHeightZ * 0.5f;
     const FVector CrenelScale(CrenelWidthX / 100.f, CrenelThicknessY / 100.f, CrenelHeightZ / 100.f);
 
+    const float TotalSpanX = static_cast<float>(SafeSegments) * SafeLength;
+    const float BaseStartX = -0.5f * TotalSpanX;
+
     for (int32 SegIdx = 0; SegIdx < SafeSegments; ++SegIdx)
     {
-        const float SegStartX = static_cast<float>(SegIdx) * SafeLength;
+        const float SegStartX = BaseStartX + static_cast<float>(SegIdx) * SafeLength;
         const float SegCenterX = SegStartX + SafeLength * 0.5f;
 
         WallISM->AddInstance(FTransform(

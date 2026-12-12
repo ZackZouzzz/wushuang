@@ -4,6 +4,7 @@
 #include "Components/ActorComponent.h"
 #include "Combat/PoyingCombatComponent.h"
 #include "Data/PoyingMoveDataAsset.h"
+#include "Engine/TimerHandle.h"
 #include "PoyingAudioComponent.generated.h"
 
 class UAudioComponent;
@@ -75,5 +76,6 @@ protected:
 
 private:
     TWeakObjectPtr<UPoyingCombatComponent> CombatComp;
+    FTimerHandle DelayedImpactEchoHandle;
     double LastCavalryTrampleTime = -10.0;
 };

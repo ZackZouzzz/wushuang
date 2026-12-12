@@ -16,8 +16,11 @@
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "UI/PoyingMinimapWidget.h"
+#include "Combat/PoyingVfxPoolSubsystem.h"
+#include "World/PoyingBenchmarkSubsystem.h"
 #include "World/PoyingDrillArenaDirector.h"
 #include "World/PoyingHulaoBattlefieldManager.h"
+#include "World/PoyingPoolSubsystem.h"
 #include "World/PoyingStageDirector.h"
 
 namespace
@@ -207,7 +210,33 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         }
     }
 
-    // Top-right (Y = 78): 168x168 Tactical Minimap Radar (neatly below KO counter)
+    // Top-right (Y = 68): Compact Real-Time Performance Telemetry Strip (GT / RT / GPU + Enemy Pool + VFX Pool)
+    PerfTelemetryBackdrop = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("PerfTelemetryBackdrop"));
+    if (PerfTelemetryBackdrop)
+    {
+        PerfTelemetryBackdrop->SetBrushColor(FLinearColor(0.04f, 0.04f, 0.06f, 0.62f));
+        PerfTelemetryBackdrop->SetPadding(FMargin(8.f, 3.f));
+        PerfTelemetryBackdrop->SetVisibility(ESlateVisibility::HitTestInvisible);
+
+        PerfTelemetryText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("PerfTelemetryText"));
+        if (PerfTelemetryText)
+        {
+            StyleHUDText(PerfTelemetryText, 11, false, FLinearColor(0.88f, 0.84f, 0.74f, 0.92f), FVector2D(1.f, 1.f));
+            PerfTelemetryText->SetJustification(ETextJustify::Right);
+            PerfTelemetryText->SetText(FText::FromString(TEXT("GT 0.0ms · RT 0.0ms · GPU 0.0ms | 敌军池 0/0 | VFX 0/32")));
+            PerfTelemetryBackdrop->SetContent(PerfTelemetryText);
+        }
+
+        if (UCanvasPanelSlot* TelemetrySlot = RootCanvas->AddChildToCanvas(PerfTelemetryBackdrop))
+        {
+            TelemetrySlot->SetAnchors(FAnchors(1.f, 0.f, 1.f, 0.f));
+            TelemetrySlot->SetAlignment(FVector2D(1.f, 0.f));
+            TelemetrySlot->SetPosition(FVector2D(-36.f, 68.f));
+            TelemetrySlot->SetAutoSize(true);
+        }
+    }
+
+    // Top-right (Y = 96): 168x168 Tactical Minimap Radar (neatly below KO counter & telemetry strip)
     MinimapWidget = WidgetTree->ConstructWidget<UPoyingMinimapWidget>(UPoyingMinimapWidget::StaticClass(), TEXT("TacticalMinimap"));
     if (MinimapWidget)
     {
@@ -216,12 +245,12 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         {
             MinimapSlot->SetAnchors(FAnchors(1.f, 0.f, 1.f, 0.f));
             MinimapSlot->SetAlignment(FVector2D(1.f, 0.f));
-            MinimapSlot->SetPosition(FVector2D(-36.f, 78.f));
+            MinimapSlot->SetPosition(FVector2D(-36.f, 96.f));
             MinimapSlot->SetSize(FVector2D(168.f, 168.f));
         }
     }
 
-    // Top-right (Y = 262): Dynamic Combo Style Rank Badge (below tactical minimap, never overlapping)
+    // Top-right (Y = 280): Dynamic Combo Style Rank Badge (below tactical minimap, never overlapping)
     ComboRankText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ComboRankText"));
     if (ComboRankText)
     {
@@ -237,12 +266,12 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         {
             ComboRankSlot->SetAnchors(FAnchors(1.f, 0.f, 1.f, 0.f));
             ComboRankSlot->SetAlignment(FVector2D(1.f, 0.f));
-            ComboRankSlot->SetPosition(FVector2D(-36.f, 262.f));
+            ComboRankSlot->SetPosition(FVector2D(-36.f, 280.f));
             ComboRankSlot->SetAutoSize(true);
         }
     }
 
-    // Top-right (Y = 330): Combo counter (neatly below ComboRankText so they never overlap even during 1.45x bounce)
+    // Top-right (Y = 348): Combo counter (neatly below ComboRankText so they never overlap even during 1.45x bounce)
     ComboText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ComboText"));
     if (ComboText)
     {
@@ -253,12 +282,12 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         {
             ComboSlot->SetAnchors(FAnchors(1.f, 0.f, 1.f, 0.f));
             ComboSlot->SetAlignment(FVector2D(1.f, 0.f));
-            ComboSlot->SetPosition(FVector2D(-36.f, 330.f));
+            ComboSlot->SetPosition(FVector2D(-36.f, 348.f));
             ComboSlot->SetAutoSize(true);
         }
     }
 
-    // Top-right (Y = 366): Combo Heat Decay Bar right beneath ComboText (152 x 7 px)
+    // Top-right (Y = 384): Combo Heat Decay Bar right beneath ComboText (152 x 7 px)
     ComboHeatBarContainer = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ComboHeatBarContainer"));
     if (ComboHeatBarContainer)
     {
@@ -282,12 +311,12 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         {
             HeatSlot->SetAnchors(FAnchors(1.f, 0.f, 1.f, 0.f));
             HeatSlot->SetAlignment(FVector2D(1.f, 0.f));
-            HeatSlot->SetPosition(FVector2D(-36.f, 366.f));
+            HeatSlot->SetPosition(FVector2D(-36.f, 384.f));
             HeatSlot->SetSize(FVector2D(152.f, 7.f));
         }
     }
 
-    // Top-right (Y = 382): EX Blade Pulse rhythm prompt anchored right below ComboHeatBarContainer
+    // Top-right (Y = 400): EX Blade Pulse rhythm prompt anchored right below ComboHeatBarContainer
     BladePulsePromptText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("BladePulsePromptText"));
     if (BladePulsePromptText)
     {
@@ -305,7 +334,7 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         {
             PulseSlot->SetAnchors(FAnchors(1.f, 0.f, 1.f, 0.f));
             PulseSlot->SetAlignment(FVector2D(1.f, 0.f));
-            PulseSlot->SetPosition(FVector2D(-36.f, 382.f));
+            PulseSlot->SetPosition(FVector2D(-36.f, 400.f));
             PulseSlot->SetAutoSize(true);
         }
     }
@@ -640,6 +669,32 @@ void UPoyingHUDWidget::BuildDefaultLayout()
         }
     }
 
+    // Bottom-center (above ControlHints): Live Benchmark Status Banner (collapsed unless PoyingBenchmarkSubsystem is running)
+    BenchmarkBannerContainer = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("BenchmarkBannerContainer"));
+    if (BenchmarkBannerContainer)
+    {
+        BenchmarkBannerContainer->SetBrushColor(FLinearColor(0.08f, 0.06f, 0.03f, 0.82f));
+        BenchmarkBannerContainer->SetPadding(FMargin(16.f, 6.f));
+        BenchmarkBannerContainer->SetVisibility(ESlateVisibility::Collapsed);
+
+        BenchmarkBannerText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("BenchmarkBannerText"));
+        if (BenchmarkBannerText)
+        {
+            StyleHUDText(BenchmarkBannerText, 16, true, FLinearColor(1.0f, 0.84f, 0.24f, 1.f), FVector2D(1.5f, 1.5f));
+            BenchmarkBannerText->SetJustification(ETextJustify::Center);
+            BenchmarkBannerText->SetText(FText::GetEmpty());
+            BenchmarkBannerContainer->SetContent(BenchmarkBannerText);
+        }
+
+        if (UCanvasPanelSlot* BenchSlot = RootCanvas->AddChildToCanvas(BenchmarkBannerContainer))
+        {
+            BenchSlot->SetAnchors(FAnchors(0.5f, 1.f, 0.5f, 1.f));
+            BenchSlot->SetAlignment(FVector2D(0.5f, 1.f));
+            BenchSlot->SetPosition(FVector2D(0.f, -68.f));
+            BenchSlot->SetAutoSize(true);
+        }
+    }
+
     // Bottom-center: Control hints
     if (UBorder* HintsBackdrop = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("HintsBackdrop")))
     {
@@ -655,7 +710,7 @@ void UPoyingHUDWidget::BuildDefaultLayout()
             ControlHintsText->SetText(NSLOCTEXT(
                 "PoyingHUD",
                 "ControlHints",
-                "WASD 行走 | 按住Shift/Caps 奔跑 | 短按Shift 闪避 | Space 跳跃 | C 挑飞 | J/左键 轻击连斩 | K/右键 重击/瞬华/跳劈 | Q 易武斩 | E 弹反 | F 处决 | L 无双 | M 唤马 | R/Tab 重置/演武"));
+                "WASD 行走 | 按住Shift/Caps 奔跑 | 短按Shift 闪避 | Space 跳跃 | C 挑飞 | J/左键 轻击连斩 | K/右键 重击/瞬华/跳劈 | Q 易武斩 | E 弹反 | F 处决 | L 无双 | M 唤马 | R/Tab 重置/演武 | F7 手感调参 | F8 特效调试"));
             HintsBackdrop->SetContent(ControlHintsText);
         }
 
@@ -901,6 +956,67 @@ void UPoyingHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
     const int32 SmoothedFPS = FMath::RoundToInt(1.f / SafeDelta);
     const float FrameTimeMs = SafeDelta * 1000.f;
     const FString PerfBadge = FString::Printf(TEXT("%d FPS · %.1fms"), SmoothedFPS, FrameTimeMs);
+
+    // Update Real-Time Performance Telemetry Strip & Live Benchmark Banner (throttled at 10 Hz)
+    PerfTelemetryAccumulator += InDeltaTime;
+    if (PerfTelemetryAccumulator >= 0.10f)
+    {
+        PerfTelemetryAccumulator = 0.f;
+
+        const UPoyingBenchmarkSubsystem* BenchmarkSub = World->GetSubsystem<UPoyingBenchmarkSubsystem>();
+        const UPoyingPoolSubsystem* PoolSub = World->GetSubsystem<UPoyingPoolSubsystem>();
+        const UPoyingVfxPoolSubsystem* VfxPoolSub = World->GetSubsystem<UPoyingVfxPoolSubsystem>();
+
+        if (PerfTelemetryText)
+        {
+            const float GameThreadMs = BenchmarkSub ? FMath::Max(0.f, BenchmarkSub->GetLiveGameThreadMs()) : FrameTimeMs;
+            const float RenderThreadMs = BenchmarkSub ? FMath::Max(0.f, BenchmarkSub->GetLiveRenderThreadMs()) : 0.f;
+            const float GpuMs = BenchmarkSub ? FMath::Max(0.f, BenchmarkSub->GetLiveGpuMs()) : 0.f;
+            const int32 ActivePooledEnemies = PoolSub ? PoolSub->GetActivePooledEnemyCount() : 0;
+            const int32 DormantPooledEnemies = PoolSub ? PoolSub->GetDormantPooledEnemyCount() : 0;
+            const int32 ActiveVfx = VfxPoolSub ? VfxPoolSub->GetActiveVfxCount() : 0;
+            const int32 VfxCapacity = VfxPoolSub ? VfxPoolSub->GetPoolCapacity() : UPoyingVfxPoolSubsystem::MaxPoolSize;
+
+            const FString TelemetryLine = FString::Printf(
+                TEXT("GT %.1fms · RT %.1fms · GPU %.1fms | 敌军池 %d/%d | VFX %d/%d"),
+                GameThreadMs,
+                RenderThreadMs,
+                GpuMs,
+                ActivePooledEnemies,
+                DormantPooledEnemies,
+                ActiveVfx,
+                VfxCapacity);
+
+            if (TelemetryLine != LastPerfTelemetryString)
+            {
+                LastPerfTelemetryString = TelemetryLine;
+                PerfTelemetryText->SetText(FText::FromString(TelemetryLine));
+            }
+        }
+
+        const bool bBenchmarkRunning = BenchmarkSub && BenchmarkSub->IsBenchmarkRunning();
+        if (BenchmarkBannerContainer)
+        {
+            BenchmarkBannerContainer->SetVisibility(bBenchmarkRunning ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        }
+        if (bBenchmarkRunning && BenchmarkBannerText)
+        {
+            const FString StatusText = BenchmarkSub->GetBenchmarkStatusText();
+            if (StatusText != LastBenchmarkStatusString)
+            {
+                LastBenchmarkStatusString = StatusText;
+                BenchmarkBannerText->SetText(FText::FromString(StatusText));
+            }
+        }
+        else if (!bBenchmarkRunning && !LastBenchmarkStatusString.IsEmpty())
+        {
+            LastBenchmarkStatusString.Reset();
+            if (BenchmarkBannerText)
+            {
+                BenchmarkBannerText->SetText(FText::GetEmpty());
+            }
+        }
+    }
 
     // Update live Stage Objective, Battlefield Morale Bar & Victory overlay
     FText ObjectiveBase;

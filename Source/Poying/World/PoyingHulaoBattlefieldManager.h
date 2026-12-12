@@ -118,6 +118,7 @@ protected:
     int32 GetCapturedOutpostCount() const;
     FVector ResolvePhase3ObjectiveLocation() const;
     void RefreshObjectiveState();
+    void EvaluatePhase2State();
 
     void StartPhase1();
     void AdvanceToPhase2();
@@ -165,6 +166,7 @@ private:
     FString LastRankLetter = TEXT("-");
     int32 LastObservedHeroHP = -1;
     bool bCentralWaveQueued = false;
+    bool bCentralReinforcementQueued = false;
     bool bLuBuSpawned = false;
     bool bDongZhuoWaveQueued = false;
     bool bHeroEnteredDongZhuoCamp = false;

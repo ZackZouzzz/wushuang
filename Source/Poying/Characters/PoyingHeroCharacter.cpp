@@ -13,6 +13,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Core/PoyingHitFeelConfig.h"
 #include "Data/PoyingWeaponDataAsset.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/GameInstance.h"
@@ -30,7 +31,9 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/App.h"
+#include "NavigationInvokerComponent.h"
 #include "Platform/PoyingPlatformSubsystem.h"
+#include "UI/PoyingHitFeelDebugWidget.h"
 #include "UI/PoyingMenuWidgets.h"
 #include "UI/PoyingVfxDebugWidget.h"
 #include "UObject/ConstructorHelpers.h"
@@ -58,6 +61,9 @@ APoyingHeroCharacter::APoyingHeroCharacter()
 
     CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
     CameraBoom->SetupAttachment(RootComponent);
+
+    HeroNavInvoker = CreateDefaultSubobject<UNavigationInvokerComponent>(TEXT("HeroNavInvoker"));
+    HeroNavInvoker->SetGenerationRadii(7500.f, 9500.f);
     CameraBoom->TargetArmLength = 540.f;
     CameraBoom->SocketOffset = FVector(0.f, 0.f, 65.f);
     CameraBoom->SetRelativeRotation(FRotator(-17.f, 0.f, 0.f));
@@ -168,11 +174,14 @@ void APoyingHeroCharacter::BeginPlay()
     {
         CameraBoom->TargetArmLength = 540.f;
         CameraBoom->SocketOffset = FVector(0.f, 0.f, 65.f);
+        BaseCameraBoomSocketOffset = CameraBoom->SocketOffset;
     }
 
     if (FollowCamera)
     {
         BaseHeroCameraFov = FollowCamera->FieldOfView;
+        BaseCameraFov = FollowCamera->FieldOfView;
+        BaseFollowCameraRelRot = FollowCamera->GetRelativeRotation();
     }
 
     ApplyActiveWeaponSetup();
@@ -217,6 +226,20 @@ void APoyingHeroCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
         ActiveVfxDebugWidget->RemoveFromParent();
         ActiveVfxDebugWidget.Reset();
     }
+    if (HitFeelDebugWidget)
+    {
+        HitFeelDebugWidget->RemoveFromParent();
+        HitFeelDebugWidget = nullptr;
+    }
+    if (USkeletalMeshComponent* SkelMesh = GetMesh())
+    {
+        SkelMesh->GlobalAnimRateScale = 1.0f;
+    }
+    HeroHitStopRemaining = 0.f;
+    CameraPunchOffset = FVector::ZeroVector;
+    CameraFovKick = 0.f;
+    CameraRollKick = 0.f;
+    bHasActiveImpactCamera = false;
     ResetAirborneJuggleState();
     if (ExecutionSlowMoRemaining > 0.f)
     {
@@ -307,6 +330,10 @@ void APoyingHeroCharacter::Tick(float DeltaSeconds)
 
     if (APlayerController* PC = Cast<APlayerController>(GetController()))
     {
+        if (PC->WasInputKeyJustPressed(EKeys::F7))
+        {
+            ToggleHitFeelDebugPanel();
+        }
         if (PC->WasInputKeyJustPressed(EKeys::F8))
         {
             ToggleVfxDebugPanel();
@@ -456,6 +483,78 @@ void APoyingHeroCharacter::Tick(float DeltaSeconds)
     }
     UpdateHardLockCamera(DeltaSeconds);
     UpdateCharacterAnimation(DeltaSeconds);
+
+    // 3-Phase Animation PlayRate Curve & Selective Attacker HitStop
+    {
+        const FPoyingHitFeelTuning Tuning = CombatComponent ? CombatComponent->GetHitFeelTuning() : FPoyingHitFeelTuning{};
+        if (USkeletalMeshComponent* SkelMesh = GetMesh())
+        {
+            const UCharacterMovementComponent* MoveComp = GetCharacterMovement();
+            const bool bInJumpCleaveSlowMo = bAirPlungeActive && (MoveComp != nullptr && MoveComp->IsFalling());
+
+            if (HeroHitStopRemaining > 0.f)
+            {
+                HeroHitStopRemaining = FMath::Max(0.f, HeroHitStopRemaining - RealDelta);
+            }
+
+            if (HeroHitStopRemaining > 0.f)
+            {
+                SkelMesh->GlobalAnimRateScale = Tuning.HitStopAnimRate;
+            }
+            else if (!bInJumpCleaveSlowMo)
+            {
+                float CurveAlpha = 0.f;
+                bool bCurveHeavy = false;
+                if (CombatComponent && CombatComponent->GetCurrentAttackCurveProgress(CurveAlpha, bCurveHeavy))
+                {
+                    SkelMesh->GlobalAnimRateScale = PoyingEvaluateAttackPlayRate(Tuning, CurveAlpha, bCurveHeavy);
+                }
+                else if (!FMath::IsNearlyEqual(SkelMesh->GlobalAnimRateScale, 1.0f))
+                {
+                    SkelMesh->GlobalAnimRateScale = 1.0f;
+                }
+            }
+        }
+
+        // Directional Spring-Damped Camera Punch + Dynamic FOV Snap + Micro Roll Kick
+        if (bHasActiveImpactCamera)
+        {
+            const float RecoveryRate = FMath::Max(1.f, Tuning.CameraSpringRecoveryRate);
+            CameraPunchOffset = FMath::VInterpTo(CameraPunchOffset, FVector::ZeroVector, RealDelta, RecoveryRate);
+            CameraFovKick = FMath::FInterpTo(CameraFovKick, 0.f, RealDelta, RecoveryRate);
+            CameraRollKick = FMath::FInterpTo(CameraRollKick, 0.f, RealDelta, RecoveryRate);
+
+            if (CameraPunchOffset.IsNearlyZero(0.05f))
+            {
+                CameraPunchOffset = FVector::ZeroVector;
+            }
+            if (FMath::Abs(CameraFovKick) <= 0.02f)
+            {
+                CameraFovKick = 0.f;
+            }
+            if (FMath::Abs(CameraRollKick) <= 0.01f)
+            {
+                CameraRollKick = 0.f;
+            }
+
+            if (CameraBoom)
+            {
+                CameraBoom->SocketOffset = BaseCameraBoomSocketOffset + CameraPunchOffset;
+            }
+            if (FollowCamera)
+            {
+                FollowCamera->SetFieldOfView(BaseCameraFov + CameraFovKick + ExecutionFovOffset);
+                FRotator CamRot = BaseFollowCameraRelRot;
+                CamRot.Roll += CameraRollKick;
+                FollowCamera->SetRelativeRotation(CamRot);
+            }
+
+            if (CameraPunchOffset.IsZero() && FMath::IsNearlyZero(CameraFovKick) && FMath::IsNearlyZero(CameraRollKick))
+            {
+                bHasActiveImpactCamera = false;
+            }
+        }
+    }
 }
 
 void APoyingHeroCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -851,7 +950,9 @@ void APoyingHeroCharacter::HandleTogglePause()
             ActivePauseWidget->RemoveFromParent();
             ActivePauseWidget.Reset();
         }
-        if (!ActiveVfxDebugWidget.IsValid() || !ActiveVfxDebugWidget->IsInViewport())
+        const bool bVfxPanelOpen = ActiveVfxDebugWidget.IsValid() && ActiveVfxDebugWidget->IsInViewport();
+        const bool bHitFeelPanelOpen = (HitFeelDebugWidget != nullptr && HitFeelDebugWidget->IsInViewport());
+        if (!bVfxPanelOpen && !bHitFeelPanelOpen)
         {
             PC->bShowMouseCursor = false;
             const FInputModeGameOnly InputMode;
@@ -873,7 +974,8 @@ void APoyingHeroCharacter::ToggleVfxDebugPanel()
         ActiveVfxDebugWidget->RemoveFromParent();
         ActiveVfxDebugWidget.Reset();
 
-        if (!UGameplayStatics::IsGamePaused(this))
+        const bool bHitFeelPanelOpen = (HitFeelDebugWidget != nullptr && HitFeelDebugWidget->IsInViewport());
+        if (!UGameplayStatics::IsGamePaused(this) && !bHitFeelPanelOpen)
         {
             PC->bShowMouseCursor = false;
             const FInputModeGameOnly InputMode;
@@ -894,6 +996,108 @@ void APoyingHeroCharacter::ToggleVfxDebugPanel()
         InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
         InputMode.SetHideCursorDuringCapture(false);
         PC->SetInputMode(InputMode);
+    }
+}
+
+void APoyingHeroCharacter::ToggleHitFeelDebugPanel()
+{
+    APlayerController* PC = Cast<APlayerController>(GetController());
+    if (!PC)
+    {
+        return;
+    }
+
+    if (HitFeelDebugWidget && HitFeelDebugWidget->IsInViewport())
+    {
+        HitFeelDebugWidget->RemoveFromParent();
+        HitFeelDebugWidget = nullptr;
+
+        const bool bVfxPanelOpen = ActiveVfxDebugWidget.IsValid() && ActiveVfxDebugWidget->IsInViewport();
+        if (!UGameplayStatics::IsGamePaused(this) && !bVfxPanelOpen)
+        {
+            PC->bShowMouseCursor = false;
+            const FInputModeGameOnly InputMode;
+            PC->SetInputMode(InputMode);
+        }
+        return;
+    }
+
+    HitFeelDebugWidget = nullptr;
+    if (UPoyingHitFeelDebugWidget* DebugWidget = CreateWidget<UPoyingHitFeelDebugWidget>(PC, UPoyingHitFeelDebugWidget::StaticClass()))
+    {
+        DebugWidget->BindTargetCombatComponent(CombatComponent.Get());
+        DebugWidget->AddToViewport(82);
+        HitFeelDebugWidget = DebugWidget;
+
+        PC->bShowMouseCursor = true;
+        FInputModeGameAndUI InputMode;
+        InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+        InputMode.SetHideCursorDuringCapture(false);
+        PC->SetInputMode(InputMode);
+    }
+}
+
+void APoyingHeroCharacter::TriggerSelectiveHitStop(float DurationSeconds)
+{
+    if (DurationSeconds <= 0.f)
+    {
+        return;
+    }
+
+    HeroHitStopRemaining = FMath::Max(HeroHitStopRemaining, DurationSeconds);
+    if (USkeletalMeshComponent* SkelMesh = GetMesh())
+    {
+        const float Rate = CombatComponent ? CombatComponent->GetHitFeelTuning().HitStopAnimRate : 0.02f;
+        SkelMesh->GlobalAnimRateScale = Rate;
+    }
+}
+
+void APoyingHeroCharacter::TriggerDirectionalImpactCamera(const FVector& SlashDir, bool bHeavy, bool bMusou, float ComboSign)
+{
+    const FPoyingHitFeelTuning Tuning = CombatComponent ? CombatComponent->GetHitFeelTuning() : FPoyingHitFeelTuning{};
+    const float WeightScale = bMusou ? 1.45f : (bHeavy ? 1.15f : 0.72f);
+    const float Sign = (ComboSign >= 0.f) ? 1.f : -1.f;
+
+    FVector LocalSlashDir = FVector::RightVector * Sign;
+    if (!SlashDir.IsNearlyZero())
+    {
+        if (CameraBoom)
+        {
+            LocalSlashDir = CameraBoom->GetComponentTransform().InverseTransformVectorNoScale(SlashDir).GetSafeNormal();
+        }
+        else
+        {
+            LocalSlashDir = GetActorTransform().InverseTransformVectorNoScale(SlashDir).GetSafeNormal();
+        }
+        if (LocalSlashDir.IsNearlyZero())
+        {
+            LocalSlashDir = FVector::RightVector * Sign;
+        }
+    }
+
+    const float PunchDist = Tuning.CameraPunchDistanceCm * WeightScale;
+    CameraPunchOffset = FVector(
+        -PunchDist * 0.35f + LocalSlashDir.X * PunchDist * 0.45f,
+        LocalSlashDir.Y * PunchDist,
+        (bHeavy || bMusou) ? -PunchDist * 0.25f : -PunchDist * 0.10f);
+
+    const float FovPunch = bMusou
+        ? Tuning.MusouFovPunchDeg
+        : (bHeavy ? Tuning.HeavyFovPunchDeg : Tuning.LightFovPunchDeg);
+    CameraFovKick = FMath::Max(CameraFovKick, FovPunch);
+    CameraRollKick = Tuning.CameraRollKickDeg * WeightScale * Sign;
+    bHasActiveImpactCamera = true;
+
+    if (CameraBoom)
+    {
+        CameraBoom->SocketOffset = BaseCameraBoomSocketOffset + CameraPunchOffset;
+    }
+    if (FollowCamera)
+    {
+        FollowCamera->SetFieldOfView(BaseCameraFov + CameraFovKick + ExecutionFovOffset);
+        FRotator CamRot = BaseFollowCameraRelRot;
+        CamRot.Roll += CameraRollKick;
+        FollowCamera->SetRelativeRotation(CamRot);
     }
 }
 
@@ -1466,7 +1670,6 @@ void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
     const bool bInSuperArmor = bPlayingExecution || (CurrentMove == EPoyingMoveType::Musou) || (CombatComponent && CombatComponent->HasSuperArmor());
     const bool bPlayingHitReact = (!bPlayingDeath && !bPlayingExecution && HitReactAnimTimer > 0.f && HitReactAnim != nullptr && !bInSuperArmor);
     const bool bPerformingMove = (CurrentMove != EPoyingMoveType::Idle);
-    const float AuraSpeedMult = CombatComponent ? CombatComponent->GetAuraAttackSpeedMultiplier() : 1.0f;
 
     UAnimSequence* TargetAnim = nullptr;
     bool bLoop = true;
@@ -1513,20 +1716,8 @@ void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
     }
     else if (!bPerformingMove)
     {
-        const bool bJustFinishedCombatMove =
-            (LastAnimMove != EPoyingMoveType::Idle &&
-             LastAnimMove != EPoyingMoveType::Dodge &&
-             LastAnimMove != EPoyingMoveType::Guard &&
-             LastAnimMove != EPoyingMoveType::Musou);
-
-        if (bJustFinishedCombatMove && !bIsFalling && AirPlungeAnimTimer <= 0.f && Speed2D < 35.f && !bHasMoveInput && LastCombatAnim != nullptr)
-        {
-            const float AnimLen = LastCombatAnim->GetPlayLength();
-            const float CurPos = SkelMesh->GetPosition();
-            const float SafeRate = FMath::Max(0.5f, LastCombatAnimPlayRate);
-            AttackFollowThroughTimer = FMath::Clamp((AnimLen - CurPos) / SafeRate, 0.28f, 0.90f);
-        }
-
+        // Strict 1-click = 1-single-slash: do not extend attack clips with a post-Idle follow-through hold.
+        // Only explicit Switch-Cancel spins (ToggleWeaponStyle) set AttackFollowThroughTimer > 0.
         if (bIsFalling && AirSlashAnimTimer > 0.f && LastCombatAnim != nullptr)
         {
             bLoop = false;
@@ -1598,6 +1789,7 @@ void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
     }
     else
     {
+        AttackFollowThroughTimer = 0.f;
         bLoop = false;
         if (bIsFalling || AirPlungeAnimTimer > 0.f)
         {
@@ -1607,49 +1799,44 @@ void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
         }
         else
         {
+            // Keep TargetPlayRate = 1.0f so GlobalAnimRateScale cleanly owns the 3-phase PlayRate curve.
+            TargetPlayRate = 1.0f;
             switch (CurrentMove)
             {
             case EPoyingMoveType::Light:
             case EPoyingMoveType::Light4:
             case EPoyingMoveType::Whirl:
                 TargetAnim = LightAttackAnim ? LightAttackAnim.Get() : HeavyAttackAnim.Get();
-                TargetPlayRate = FMath::Clamp(0.95f * AuraSpeedMult, 0.85f, 1.12f);
                 break;
             case EPoyingMoveType::Return:
             case EPoyingMoveType::Light5:
                 TargetAnim = LightAttackAnim2 ? LightAttackAnim2.Get()
                     : (LightAttackAnim ? LightAttackAnim.Get() : HeavyAttackAnim.Get());
-                TargetPlayRate = FMath::Clamp(0.95f * AuraSpeedMult, 0.85f, 1.12f);
                 break;
             case EPoyingMoveType::Chop:
                 TargetAnim = LightAttackAnim3 ? LightAttackAnim3.Get()
                     : (LightAttackAnim2 ? LightAttackAnim2.Get()
                         : (LightAttackAnim ? LightAttackAnim.Get() : HeavyAttackAnim.Get()));
-                TargetPlayRate = FMath::Clamp(0.95f * AuraSpeedMult, 0.85f, 1.12f);
                 break;
             case EPoyingMoveType::Light6:
                 TargetAnim = GuardBreakAnim ? GuardBreakAnim.Get()
                     : (HeavyAttackAnim ? HeavyAttackAnim.Get()
                         : (LightAttackAnim3 ? LightAttackAnim3.Get() : LightAttackAnim.Get()));
-                TargetPlayRate = FMath::Clamp(0.95f * AuraSpeedMult, 0.85f, 1.12f);
                 break;
             case EPoyingMoveType::AirSlam:
             case EPoyingMoveType::Lift:
             case EPoyingMoveType::C5_LaunchWave:
                 TargetAnim = JumpAttackAnim ? JumpAttackAnim.Get()
                     : (HeavyAttackAnim ? HeavyAttackAnim.Get() : LightAttackAnim.Get());
-                TargetPlayRate = FMath::Clamp(1.00f * AuraSpeedMult, 0.90f, 1.15f);
                 break;
             case EPoyingMoveType::Sweep:
             case EPoyingMoveType::C3_Rush:
             case EPoyingMoveType::C6_Finisher:
                 TargetAnim = GuardBreakAnim ? GuardBreakAnim.Get()
                     : (HeavyAttackAnim ? HeavyAttackAnim.Get() : LightAttackAnim.Get());
-                TargetPlayRate = FMath::Clamp(0.98f * AuraSpeedMult, 0.88f, 1.15f);
                 break;
             default:
                 TargetAnim = LightAttackAnim ? LightAttackAnim.Get() : HeavyAttackAnim.Get();
-                TargetPlayRate = FMath::Clamp(0.95f * AuraSpeedMult, 0.85f, 1.12f);
                 break;
             }
         }
@@ -2024,6 +2211,6 @@ void APoyingHeroCharacter::UpdateExecutionCinematic(float RealDelta)
         {
             ExecutionFovOffset = 0.f;
         }
-        FollowCamera->SetFieldOfView(BaseHeroCameraFov + ExecutionFovOffset);
+        FollowCamera->SetFieldOfView(BaseCameraFov + CameraFovKick + ExecutionFovOffset);
     }
 }

@@ -14,6 +14,7 @@
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
 #include "ProceduralMeshComponent.h"
+#include "TimerManager.h"
 
 namespace
 {
@@ -639,15 +640,17 @@ void UPoyingVfxComponent::PreviewMoveVfx(EPoyingMoveType MoveType)
 
 void UPoyingVfxComponent::CancelAllOwnerVfx()
 {
-    ClearWeaponTrailImmediate();
-
     if (UWorld* World = GetWorld())
     {
+        World->GetTimerManager().ClearTimer(PendingVfxTimerHandle);
+
         if (UPoyingVfxPoolSubsystem* PoolSubsystem = World->GetSubsystem<UPoyingVfxPoolSubsystem>())
         {
             PoolSubsystem->CancelActiveVfxForOwner(GetOwner());
         }
     }
+
+    ClearWeaponTrailImmediate();
 }
 
 void UPoyingVfxComponent::SetDebugOverrides(const FPoyingVfxDebugOverrides& NewOverrides)
@@ -676,8 +679,71 @@ void UPoyingVfxComponent::HandleSwingStarted(EPoyingMoveType MoveType)
         return;
     }
 
-    StartWeaponTrail(MoveType);
-    SpawnMoveSlashArc(MoveType);
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return;
+    }
+
+    World->GetTimerManager().ClearTimer(PendingVfxTimerHandle);
+
+    const bool bIsNormalLightAttack =
+        (MoveType == EPoyingMoveType::Light) ||
+        (MoveType == EPoyingMoveType::Return) ||
+        (MoveType == EPoyingMoveType::Chop) ||
+        (MoveType == EPoyingMoveType::Light4) ||
+        (MoveType == EPoyingMoveType::Light5);
+
+    TWeakObjectPtr<UPoyingVfxComponent> WeakThis(this);
+
+    if (bIsNormalLightAttack)
+    {
+        // Light attacks use ONLY the real socket-to-socket blade trail (no floating flat SlashArc plane),
+        // delayed past wind-up so the trail ignites as the halberd whips forward.
+        World->GetTimerManager().SetTimer(
+            PendingVfxTimerHandle,
+            FTimerDelegate::CreateLambda([WeakThis, MoveType]()
+            {
+                if (!WeakThis.IsValid())
+                {
+                    return;
+                }
+                if (const APoyingCharacterBase* CharOwner = Cast<APoyingCharacterBase>(WeakThis->GetOwner()))
+                {
+                    if (!CharOwner->IsAlive())
+                    {
+                        return;
+                    }
+                }
+                WeakThis->StartWeaponTrail(MoveType);
+            }),
+            0.10f,
+            false);
+        return;
+    }
+
+    // Heavy / Charge / Finisher / Musou attacks: ignite blade trail and erupt SlashArc/shockwave/ground-impact
+    // at the blade swing apex (0.13s wind-up delay) instead of frame 0.
+    World->GetTimerManager().SetTimer(
+        PendingVfxTimerHandle,
+        FTimerDelegate::CreateLambda([WeakThis, MoveType]()
+        {
+            if (!WeakThis.IsValid())
+            {
+                return;
+            }
+            if (const APoyingCharacterBase* CharOwner = Cast<APoyingCharacterBase>(WeakThis->GetOwner()))
+            {
+                if (!CharOwner->IsAlive())
+                {
+                    return;
+                }
+            }
+            WeakThis->StartWeaponTrail(MoveType);
+            WeakThis->SpawnMoveSlashArc(MoveType);
+        }),
+        0.13f,
+        false);
 }
 
 void UPoyingVfxComponent::HandleHitConfirmed(AActor* Target, int32 Damage, bool bBlocked)

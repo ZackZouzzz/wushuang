@@ -118,6 +118,14 @@ void APoyingCharacterBase::BeginPlay()
     Super::BeginPlay();
     CurrentHP = MaxHP;
 
+    // Prevent per-frame GetSocketInfoByName(hand_l_weapon) warnings on characters using placeholder static meshes.
+    if (SecondaryWeaponMesh && (!GetMesh() || !GetMesh()->GetSkeletalMeshAsset()))
+    {
+        SecondaryWeaponMesh->AttachToComponent(
+            WeaponPivot ? WeaponPivot.Get() : RootComponent.Get(),
+            FAttachmentTransformRules::KeepRelativeTransform);
+    }
+
     USkeletalMeshComponent* SkelMesh = GetMesh();
     const bool bHasSkeletalMesh = (SkelMesh != nullptr && SkelMesh->GetSkeletalMeshAsset() != nullptr);
 

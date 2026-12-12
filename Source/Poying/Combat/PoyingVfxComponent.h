@@ -130,4 +130,6 @@ private:
 
     FVector LastImpactLocation = FVector::ZeroVector;
     double LastImpactTimeSeconds = -10.0;
+
+    FTimerHandle PendingVfxTimerHandle;
 };

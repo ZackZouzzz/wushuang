@@ -83,4 +83,5 @@ private:
 
     EPoyingDifficultyTier DifficultyTier = EPoyingDifficultyTier::Normal;
     int32 MaxActiveAttackers = 3;
+    double LastBudgetUpdateTime = -1.0;
 };

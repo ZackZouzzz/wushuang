@@ -15,6 +15,7 @@
 #include "World/PoyingBattleObjectiveComponent.h"
 #include "World/PoyingBattleOutpost.h"
 #include "World/PoyingCampGate.h"
+#include "World/PoyingPoolSubsystem.h"
 
 APoyingHulaoBattlefieldManager::APoyingHulaoBattlefieldManager()
 {
@@ -37,6 +38,7 @@ void APoyingHulaoBattlefieldManager::BeginPlay()
     CampaignElapsedTime = 0.f;
     bVictory = false;
     bCentralWaveQueued = false;
+    bCentralReinforcementQueued = false;
     bLuBuSpawned = false;
     bDongZhuoWaveQueued = false;
     bHeroEnteredDongZhuoCamp = false;
@@ -84,6 +86,18 @@ void APoyingHulaoBattlefieldManager::BeginPlay()
         EastOutpost->OnOutpostCaptured.AddUniqueDynamic(this, &APoyingHulaoBattlefieldManager::HandleOutpostCaptured);
     }
 
+    if (UPoyingPoolSubsystem* Pool = GetWorld() ? GetWorld()->GetSubsystem<UPoyingPoolSubsystem>() : nullptr)
+    {
+        TSubclassOf<APoyingEnemyCharacter> PrewarmClass = (CentralEnemySpawner && CentralEnemySpawner->InfantryClass)
+            ? CentralEnemySpawner->InfantryClass
+            : TSubclassOf<APoyingEnemyCharacter>(LoadClass<APoyingEnemyCharacter>(nullptr, TEXT("/Game/Poying/Blueprints/BP_Enemy_Infantry.BP_Enemy_Infantry_C")));
+        if (!PrewarmClass)
+        {
+            PrewarmClass = APoyingEnemyCharacter::StaticClass();
+        }
+        Pool->PrewarmEnemies(PrewarmClass, 100);
+    }
+
     StartPhase1();
 }
 
@@ -129,14 +143,7 @@ void APoyingHulaoBattlefieldManager::Tick(float DeltaSeconds)
     }
     else if (CurrentPhase == 2)
     {
-        RefreshObjectiveState();
-
-        const int32 PendingCentral = CentralEnemySpawner ? CentralEnemySpawner->GetPendingSpawnCount() : 0;
-        const int32 LivingCentral = CountLivingEnemiesInGroup(2);
-        if (CentralKills >= 12 || (bCentralWaveQueued && PendingCentral == 0 && LivingCentral == 0))
-        {
-            AdvanceToPhase3();
-        }
+        EvaluatePhase2State();
     }
     else if (CurrentPhase == 3)
     {
@@ -253,12 +260,7 @@ void APoyingHulaoBattlefieldManager::HandleEnemyDefeated(APoyingEnemyCharacter* 
 
     if (CurrentPhase == 2)
     {
-        RefreshObjectiveState();
-        const int32 PendingCentral = CentralEnemySpawner ? CentralEnemySpawner->GetPendingSpawnCount() : 0;
-        if (CentralKills >= 12 || (bCentralWaveQueued && PendingCentral == 0 && CountLivingEnemiesInGroup(2) == 0))
-        {
-            AdvanceToPhase3();
-        }
+        EvaluatePhase2State();
     }
     else if (CurrentPhase == 4 && bIsLuBu)
     {
@@ -284,7 +286,7 @@ void APoyingHulaoBattlefieldManager::HandleOutpostCaptured(APoyingBattleOutpost*
     MoraleState.OnBannerCaptured();
     CheckEnemyMoraleCollapse();
 
-    SpawnAllyReinforcementsAt(CapturedOutpost->GetActorLocation(), 4);
+    SpawnAllyReinforcementsAt(CapturedOutpost->GetActorLocation(), 8);
 
     const FString OutpostMsg = FString::Printf(
         TEXT("%s 已占领！我军士气大振，蓝军援军赶到！"),
@@ -379,7 +381,7 @@ void APoyingHulaoBattlefieldManager::RefreshObjectiveState()
         const int32 PendingCentral = CentralEnemySpawner ? CentralEnemySpawner->GetPendingSpawnCount() : 0;
         const int32 RemainingCentral = CountLivingEnemiesInGroup(2) + PendingCentral;
         const FText Phase2Text = FText::FromString(
-            FString::Printf(TEXT("第二阶段 · 中央战场大混战，击溃董卓先锋 (%d 敌军)"), RemainingCentral));
+            FString::Printf(TEXT("第二阶段 · 中央会战击敌 %d / 45 (%d 敌军)"), CentralKills, RemainingCentral));
         ObjectiveComponent->SetObjective(2, Phase2Text, CentralBattlePoint);
         break;
     }
@@ -411,6 +413,39 @@ void APoyingHulaoBattlefieldManager::RefreshObjectiveState()
     }
 }
 
+void APoyingHulaoBattlefieldManager::EvaluatePhase2State()
+{
+    if (CurrentPhase != 2 || bVictory)
+    {
+        return;
+    }
+
+    if (CentralKills >= 24 && !bCentralReinforcementQueued)
+    {
+        bCentralReinforcementQueued = true;
+
+        if (CentralEnemySpawner)
+        {
+            CentralEnemySpawner->QueueWaveSpawn(24, 6, 4, 2, nullptr);
+        }
+
+        const APoyingHeroCharacter* Hero = Cast<APoyingHeroCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0));
+        const FVector ReinforceAnchor = Hero ? Hero->GetActorLocation() : CentralBattlePoint;
+        SpawnAllyReinforcementsAt(ReinforceAnchor, 6);
+
+        BroadcastBannerMessage(TEXT("敌军援军压境！联军先登营同步驰援！"), FColor(255, 165, 60), 4.5f);
+    }
+
+    RefreshObjectiveState();
+
+    const int32 PendingCentral = CentralEnemySpawner ? CentralEnemySpawner->GetPendingSpawnCount() : 0;
+    const int32 LivingCentral = CountLivingEnemiesInGroup(2);
+    if (CentralKills >= 45 || (bCentralWaveQueued && bCentralReinforcementQueued && PendingCentral == 0 && LivingCentral == 0))
+    {
+        AdvanceToPhase3();
+    }
+}
+
 void APoyingHulaoBattlefieldManager::StartPhase1()
 {
     CurrentPhase = 1;
@@ -418,13 +453,12 @@ void APoyingHulaoBattlefieldManager::StartPhase1()
     if (AllySouthSpawner)
     {
         AllySouthSpawner->bSpawnAllies = true;
-        AllySouthSpawner->QueueAllyWaveSpawn(6);
+        AllySouthSpawner->QueueAllyWaveSpawn(16);
     }
 
     if (CentralEnemySpawner)
     {
-        CentralEnemySpawner->QueueWaveSpawn(18, 4, 4, 0, nullptr);
-        bCentralWaveQueued = true;
+        CentralEnemySpawner->QueueWaveSpawn(18, 4, 2, 0, nullptr);
     }
 
     RefreshObjectiveState();
@@ -440,9 +474,16 @@ void APoyingHulaoBattlefieldManager::AdvanceToPhase2()
     }
 
     CurrentPhase = 2;
+
+    if (CentralEnemySpawner)
+    {
+        CentralEnemySpawner->QueueWaveSpawn(56, 14, 12, 2, nullptr);
+        bCentralWaveQueued = true;
+    }
+
     RefreshObjectiveState();
     OnPhaseChanged.Broadcast(2);
-    BroadcastBannerMessage(TEXT("杀入中央战场！击溃董卓先锋大军！"), FColor(255, 195, 70), 4.5f);
+    BroadcastBannerMessage(TEXT("第二阶段 · 虎牢中军大会战：击破董卓先锋军团（百人混战）！"), FColor(255, 195, 70), 5.0f);
 }
 
 void APoyingHulaoBattlefieldManager::AdvanceToPhase3()
@@ -456,11 +497,11 @@ void APoyingHulaoBattlefieldManager::AdvanceToPhase3()
 
     if (WestOutpostSpawner)
     {
-        WestOutpostSpawner->QueueWaveSpawn(10, 2, 2, 1, WestOutpost.Get());
+        WestOutpostSpawner->QueueWaveSpawn(30, 8, 6, 2, WestOutpost.Get());
     }
     if (EastOutpostSpawner)
     {
-        EastOutpostSpawner->QueueWaveSpawn(10, 2, 2, 1, EastOutpost.Get());
+        EastOutpostSpawner->QueueWaveSpawn(30, 8, 6, 2, EastOutpost.Get());
     }
 
     RefreshObjectiveState();
@@ -499,35 +540,57 @@ void APoyingHulaoBattlefieldManager::AdvanceToPhase4()
             RegisterTrackedEnemy(LuBu, 4);
         }
 
-        // Spawn 8 elite bodyguards in a protective arc around Lu Bu.
-        UClass* GuardInfantryCls = (CentralEnemySpawner && CentralEnemySpawner->InfantryClass)
-            ? CentralEnemySpawner->InfantryClass.Get()
-            : APoyingEnemyCharacter::StaticClass();
-        UClass* GuardShieldCls = (CentralEnemySpawner && CentralEnemySpawner->ShieldClass)
-            ? CentralEnemySpawner->ShieldClass.Get()
+        // Spawn 36 Xiliang Royal Guard (22 Infantry, 8 Shield, 6 Archer) in a wide ring around LuBuArenaCenter.
+        TSubclassOf<APoyingEnemyCharacter> GuardInfantryCls = (CentralEnemySpawner && CentralEnemySpawner->InfantryClass)
+            ? CentralEnemySpawner->InfantryClass
+            : TSubclassOf<APoyingEnemyCharacter>(APoyingEnemyCharacter::StaticClass());
+        TSubclassOf<APoyingEnemyCharacter> GuardShieldCls = (CentralEnemySpawner && CentralEnemySpawner->ShieldClass)
+            ? CentralEnemySpawner->ShieldClass
+            : GuardInfantryCls;
+        TSubclassOf<APoyingEnemyCharacter> GuardArcherCls = (CentralEnemySpawner && CentralEnemySpawner->ArcherClass)
+            ? CentralEnemySpawner->ArcherClass
             : GuardInfantryCls;
 
-        constexpr int32 BodyguardCount = 8;
-        for (int32 GuardIdx = 0; GuardIdx < BodyguardCount; ++GuardIdx)
-        {
-            const float T = static_cast<float>(GuardIdx) / static_cast<float>(BodyguardCount - 1);
-            const float AngleRad = FMath::Lerp(-PI * 0.78f, -PI * 0.22f, T);
-            const float GuardDist = (GuardIdx % 2 == 0) ? 520.f : 720.f;
-            const FVector GuardLoc(
-                LuBuArenaCenter.X + FMath::Cos(AngleRad) * GuardDist,
-                LuBuArenaCenter.Y + FMath::Sin(AngleRad) * GuardDist,
-                LuBuArenaCenter.Z + 92.f);
+        UPoyingPoolSubsystem* Pool = World->GetSubsystem<UPoyingPoolSubsystem>();
 
-            UClass* GuardCls = (GuardIdx % 2 == 0) ? GuardShieldCls : GuardInfantryCls;
-            if (APoyingEnemyCharacter* Guard = World->SpawnActor<APoyingEnemyCharacter>(GuardCls, GuardLoc, FacingSouth, SpawnParams))
+        auto SpawnGuardRing = [this, World, Pool, &SpawnParams, &FacingSouth](
+            TSubclassOf<APoyingEnemyCharacter> GuardClass,
+            int32 Count,
+            float BaseRadiusCm,
+            float RadiusJitterCm,
+            float AngleOffsetRad)
+        {
+            if (!GuardClass || Count <= 0)
             {
-                if (!Guard->GetController())
-                {
-                    Guard->SpawnDefaultController();
-                }
-                RegisterTrackedEnemy(Guard, 4);
+                return;
             }
-        }
+
+            for (int32 Idx = 0; Idx < Count; ++Idx)
+            {
+                const float AngleRad = AngleOffsetRad + (static_cast<float>(Idx) / static_cast<float>(Count)) * 2.f * PI;
+                const float RingDist = BaseRadiusCm + ((Idx % 2 == 0) ? 0.f : RadiusJitterCm);
+                const FVector GuardLoc(
+                    LuBuArenaCenter.X + FMath::Cos(AngleRad) * RingDist,
+                    LuBuArenaCenter.Y + FMath::Sin(AngleRad) * RingDist,
+                    LuBuArenaCenter.Z + 92.f);
+
+                APoyingEnemyCharacter* Guard = Pool
+                    ? Pool->SpawnPooledEnemy(GuardClass, GuardLoc, FacingSouth)
+                    : World->SpawnActor<APoyingEnemyCharacter>(GuardClass.Get(), GuardLoc, FacingSouth, SpawnParams);
+                if (Guard)
+                {
+                    if (!Guard->GetController())
+                    {
+                        Guard->SpawnDefaultController();
+                    }
+                    RegisterTrackedEnemy(Guard, 4);
+                }
+            }
+        };
+
+        SpawnGuardRing(GuardShieldCls, 8, 900.f, 150.f, -PI * 0.5f);
+        SpawnGuardRing(GuardInfantryCls, 22, 1450.f, 350.f, 0.f);
+        SpawnGuardRing(GuardArcherCls, 6, 2200.f, 150.f, PI * 0.16f);
     }
 
     RefreshObjectiveState();
@@ -553,9 +616,12 @@ void APoyingHulaoBattlefieldManager::AdvanceToPhase5And6()
         HulaoMainGate->SetGateOpen(true);
     }
 
+    const FVector GateAnchor = HulaoMainGate ? HulaoMainGate->GetActorLocation() : LuBuArenaCenter;
+    SpawnAllyReinforcementsAt(GateAnchor, 10);
+
     if (DongZhuoCampSpawner)
     {
-        DongZhuoCampSpawner->QueueWaveSpawn(14, 4, 0, 2, nullptr);
+        DongZhuoCampSpawner->QueueWaveSpawn(44, 14, 10, 4, nullptr);
         bDongZhuoWaveQueued = true;
     }
 

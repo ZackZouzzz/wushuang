@@ -12,6 +12,7 @@ class USpringArmComponent;
 class UCameraComponent;
 class UInputMappingContext;
 class UInputAction;
+class UNavigationInvokerComponent;
 class UPoyingCombatComponent;
 class UPoyingBladeTraceComponent;
 class UPoyingBoonComponent;
@@ -20,6 +21,7 @@ class UPoyingVfxComponent;
 class UPoyingWeaponDataAsset;
 class UPoyingPauseSettingsWidget;
 class UPoyingVfxDebugWidget;
+class UPoyingHitFeelDebugWidget;
 
 UENUM(BlueprintType)
 enum class EPoyingWeaponStyle : uint8
@@ -92,6 +94,15 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "Poying|VFX")
     void ToggleVfxDebugPanel();
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void ToggleHitFeelDebugPanel();
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void TriggerSelectiveHitStop(float DurationSeconds);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
+    void TriggerDirectionalImpactCamera(const FVector& SlashDir, bool bHeavy, bool bMusou, float ComboSign);
 
     UFUNCTION(BlueprintPure, Category = "Poying|Mount")
     bool IsMounted() const { return bIsMounted; }
@@ -190,6 +201,9 @@ protected:
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Mount")
     TObjectPtr<UStaticMeshComponent> WarhorseLegBRMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Navigation")
+    TObjectPtr<UNavigationInvokerComponent> HeroNavInvoker;
 
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> WarhorseCoatMID;
@@ -339,6 +353,8 @@ private:
     TWeakObjectPtr<AActor> HardLockTarget;
     TWeakObjectPtr<UPoyingPauseSettingsWidget> ActivePauseWidget;
     TWeakObjectPtr<UPoyingVfxDebugWidget> ActiveVfxDebugWidget;
+    UPROPERTY(Transient)
+    TObjectPtr<UPoyingHitFeelDebugWidget> HitFeelDebugWidget;
     TWeakObjectPtr<UAnimSequence> ActivePlayedAnim;
     UPROPERTY(Transient)
     TObjectPtr<UAnimSequence> LastCombatAnim;
@@ -383,4 +399,13 @@ private:
     float ExecutionAnimRemaining = 0.f;
     float BaseHeroCameraFov = 75.f;
     float ExecutionFovOffset = 0.f;
+
+    float HeroHitStopRemaining = 0.f;
+    float BaseCameraFov = 75.f;
+    FVector BaseCameraBoomSocketOffset = FVector(0.f, 0.f, 65.f);
+    FRotator BaseFollowCameraRelRot = FRotator::ZeroRotator;
+    FVector CameraPunchOffset = FVector::ZeroVector;
+    float CameraFovKick = 0.f;
+    float CameraRollKick = 0.f;
+    bool bHasActiveImpactCamera = false;
 };

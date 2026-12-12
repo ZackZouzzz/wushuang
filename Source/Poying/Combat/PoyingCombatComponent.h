@@ -4,6 +4,7 @@
 #include "Components/ActorComponent.h"
 #include "Core/PoyingCombatTypes.h"
 #include "Core/PoyingComboGraph.h"
+#include "Core/PoyingHitFeelConfig.h"
 #include "Data/PoyingMoveDataAsset.h"
 #include "Data/PoyingWeaponDataAsset.h"
 #include "PoyingCombatComponent.generated.h"
@@ -151,6 +152,12 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Poying|Combat")
     void ResetComboOnDamage();
 
+    const FPoyingHitFeelTuning& GetHitFeelTuning() const { return HitFeelTuning; }
+    FPoyingHitFeelTuning& GetMutableHitFeelTuning() { return HitFeelTuning; }
+    void SetHitFeelTuning(const FPoyingHitFeelTuning& NewTuning) { HitFeelTuning = NewTuning; }
+
+    bool GetCurrentAttackCurveProgress(float& OutAlpha, bool& bOutHeavyOrCharge) const;
+
     UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
     FOnPoyingSwingStarted OnSwingStarted;
 
@@ -281,4 +288,5 @@ private:
     TSet<TWeakObjectPtr<AActor>> FallbackStruckActors;
 
     camp::FeedbackTiming CoreTiming{};
+    FPoyingHitFeelTuning HitFeelTuning{};
 };

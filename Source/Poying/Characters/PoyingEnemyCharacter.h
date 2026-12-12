@@ -44,6 +44,21 @@ struct FPoyingHitRequest
 
     UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
     float PoiseDamage = 15.f;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    float HitStopSec = 0.f;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    float MicroShakeCm = 3.5f;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    float TorsoSnapDeg = 20.f;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    bool bDelayLaunch = true;
+
+    UPROPERTY(BlueprintReadWrite, Category = "Poying|Combat")
+    FVector SlashTangentDir = FVector::ZeroVector;
 };
 
 USTRUCT(BlueprintType)
@@ -145,6 +160,21 @@ public:
     UFUNCTION(BlueprintPure, Category = "Poying|Combat")
     bool IsExecutable() const;
 
+    UFUNCTION(BlueprintPure, Category = "Poying|Pool")
+    bool IsManagedByPool() const { return bManagedByPool; }
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Pool")
+    void SetManagedByPool(bool bManaged) { bManagedByPool = bManaged; }
+
+    UFUNCTION(BlueprintPure, Category = "Poying|Pool")
+    bool IsDormantInPool() const { return bDormantInPool; }
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Pool")
+    void ActivateFromPool(const FVector& Location, const FRotator& Rotation);
+
+    UFUNCTION(BlueprintCallable, Category = "Poying|Pool")
+    void DeactivateToPool();
+
     UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
     FOnPoyingEnemyDefeated OnEnemyDefeated;
 
@@ -220,6 +250,12 @@ protected:
     TObjectPtr<UMaterialInstanceDynamic> ForgedIronWeaponMID;
 
 private:
+    void HandleEnemyDeath();
+    void HandlePoolReturnTimerExpired();
+
+    bool bManagedByPool = false;
+    bool bDormantInPool = false;
+    FTimerHandle PoolReturnTimerHandle;
     float FallbackTelegraphRemaining = 0.f;
     bool bBossChargingWindup = false;
     float BossChargeWindupRemaining = 0.f;
@@ -235,4 +271,16 @@ private:
     float AirJuggleFloatTimer = 0.f;
     bool bChainKnockedThisFlight = false;
     TWeakObjectPtr<UAnimSequence> ActiveEnemyAnim;
+
+    FVector CachedBaseMeshRelLoc = FVector::ZeroVector;
+    FRotator CachedBaseMeshRelRot = FRotator::ZeroRotator;
+    float EnemyHitStopRemaining = 0.f;
+    float EnemyMicroShakeElapsed = 0.f;
+    float EnemyMicroShakeAmpCm = 0.f;
+    FVector EnemyMicroShakeDir = FVector::RightVector;
+    bool bHasPendingDelayedLaunch = false;
+    FVector PendingLaunchVelocity = FVector::ZeroVector;
+    FRotator HitTorsoLeanOffset = FRotator::ZeroRotator;
+    bool bHasActiveHitTorsoLean = false;
+    float CurrentKnockdownPitchDeg = 0.f;
 };

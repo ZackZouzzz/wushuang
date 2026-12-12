@@ -4,8 +4,165 @@
 #else
 #include "../Source/Poying/Core/PoyingComboGraph.h"
 #endif
+#include "../Source/Poying/Core/PoyingHitFeelConfig.h"
+#include <algorithm>
 #include <cassert>
+#include <cmath>
+#include <vector>
 using namespace camp;
+
+namespace {
+
+enum class CrowdLodTier {
+    CombatFull = 0,     // 0 - 25m
+    MidSkirmish = 1,    // 25 - 70m
+    FarMarch = 2,       // 70 - 160m
+    DormantCull = 3     // 160m+
+};
+
+CrowdLodTier classifyCrowdDistanceTier(float distanceMeters) {
+    if (distanceMeters < 25.f) return CrowdLodTier::CombatFull;
+    if (distanceMeters < 70.f) return CrowdLodTier::MidSkirmish;
+    if (distanceMeters < 160.f) return CrowdLodTier::FarMarch;
+    return CrowdLodTier::DormantCull;
+}
+
+float computeBenchAverage(const std::vector<float>& samples) {
+    if (samples.empty()) return 0.f;
+    double sum = 0.0;
+    for (float v : samples) sum += static_cast<double>(v);
+    return static_cast<float>(sum / static_cast<double>(samples.size()));
+}
+
+float computeBenchPercentile(std::vector<float> samples, float percentile01) {
+    if (samples.empty()) return 0.f;
+    std::sort(samples.begin(), samples.end());
+    int idx = static_cast<int>(std::ceil(static_cast<float>(samples.size()) * percentile01)) - 1;
+    if (idx < 0) idx = 0;
+    if (idx >= static_cast<int>(samples.size())) idx = static_cast<int>(samples.size()) - 1;
+    return samples[static_cast<size_t>(idx)];
+}
+
+struct MockEnemyPool {
+    int active = 0;
+    int dormant = 0;
+
+    void spawn(int count) {
+        for (int i = 0; i < count; ++i) {
+            if (dormant > 0) {
+                --dormant;
+                ++active;
+            } else {
+                ++active;
+            }
+        }
+    }
+
+    void recycle(int count) {
+        const int toRecycle = (count < active) ? count : active;
+        active -= toRecycle;
+        dormant += toRecycle;
+    }
+
+    int total() const { return active + dormant; }
+};
+
+void TestSuite20_CrowdPoolAndBenchmarkMetrics() {
+    // 20a. 4-tier distance crowd budgeting thresholds (0-25m, 25-70m, 70-160m, 160m+)
+    assert(classifyCrowdDistanceTier(0.f) == CrowdLodTier::CombatFull);
+    assert(classifyCrowdDistanceTier(24.99f) == CrowdLodTier::CombatFull);
+    assert(classifyCrowdDistanceTier(25.f) == CrowdLodTier::MidSkirmish);
+    assert(classifyCrowdDistanceTier(69.99f) == CrowdLodTier::MidSkirmish);
+    assert(classifyCrowdDistanceTier(70.f) == CrowdLodTier::FarMarch);
+    assert(classifyCrowdDistanceTier(159.99f) == CrowdLodTier::FarMarch);
+    assert(classifyCrowdDistanceTier(160.f) == CrowdLodTier::DormantCull);
+    assert(classifyCrowdDistanceTier(450.f) == CrowdLodTier::DormantCull);
+
+    // 20b. Benchmark percentile/average frame-time math (P95, AvgFPS, GT/RT/GPU ms)
+    std::vector<float> frameMs;
+    frameMs.reserve(100);
+    for (int i = 1; i <= 100; ++i) {
+        frameMs.push_back(10.0f + static_cast<float>(i) * 0.1f); // 10.1ms .. 20.0ms
+    }
+    const float avgFrameMs = computeBenchAverage(frameMs);
+    const float avgFps = 1000.f / avgFrameMs;
+    const float p95Ms = computeBenchPercentile(frameMs, 0.95f);
+    assert(std::abs(avgFrameMs - 15.05f) < 1e-3f);
+    assert(std::abs(avgFps - (1000.f / 15.05f)) < 1e-2f);
+    assert(std::abs(p95Ms - 19.5f) < 1e-3f);
+
+    const std::vector<float> gtMs = { 4.0f, 5.0f, 6.0f, 5.0f };
+    const std::vector<float> rtMs = { 3.0f, 3.5f, 4.0f, 3.5f };
+    const std::vector<float> gpuMs = { 8.0f, 9.0f, 10.0f, 9.0f };
+    assert(std::abs(computeBenchAverage(gtMs) - 5.0f) < 1e-4f);
+    assert(std::abs(computeBenchAverage(rtMs) - 3.5f) < 1e-4f);
+    assert(std::abs(computeBenchAverage(gpuMs) - 9.0f) < 1e-4f);
+
+    // 20c. Pool capacity & reuse invariants (spawn 500 -> recycle 200 -> active=300, dormant=200, total=500)
+    MockEnemyPool pool{};
+    pool.spawn(500);
+    assert(pool.active == 500 && pool.dormant == 0 && pool.total() == 500);
+    pool.recycle(200);
+    assert(pool.active == 300 && pool.dormant == 200 && pool.total() == 500);
+    // Re-spawning 150 reuses dormant slots without allocating new total actors
+    pool.spawn(150);
+    assert(pool.active == 450 && pool.dormant == 50 && pool.total() == 500);
+    // Recycling all leaves active=0, dormant=500, total=500
+    pool.recycle(450);
+    assert(pool.active == 0 && pool.dormant == 500 && pool.total() == 500);
+}
+
+void TestSuite21_HitFeelCurvesAndMicroShake() {
+    // 21a. 3-phase PlayRate curve for Heavy Guandao preset
+    const FPoyingHitFeelTuning guandao = FPoyingHitFeelTuning::MakeHeavyGuandaoPreset();
+
+    const float lightWindup = PoyingEvaluateAttackPlayRate(guandao, 0.10f, false);
+    const float lightActive = PoyingEvaluateAttackPlayRate(guandao, 0.42f, false);
+    const float lightRecovery = PoyingEvaluateAttackPlayRate(guandao, 0.72f, false);
+    assert(lightWindup < 0.85f);
+    assert(lightActive > 1.90f);
+    assert(lightRecovery < 0.95f);
+
+    const float heavyWindup = PoyingEvaluateAttackPlayRate(guandao, 0.10f, true);
+    const float heavyActive = PoyingEvaluateAttackPlayRate(guandao, 0.42f, true);
+    const float heavyRecovery = PoyingEvaluateAttackPlayRate(guandao, 0.72f, true);
+    assert(heavyWindup < 0.85f);
+    assert(heavyActive > 1.90f);
+    assert(heavyRecovery < 0.95f);
+
+    // 21b. Heavy attacks have slower wind-up and faster active snap than Light attacks
+    assert(heavyWindup < lightWindup);
+    assert(heavyActive > lightActive);
+
+    // 21c. All 3 presets satisfy monotonic HitStop ordering (Light < Heavy < Musou)
+    const FPoyingHitFeelTuning presets[3] = {
+        FPoyingHitFeelTuning::MakeHeavyGuandaoPreset(),
+        FPoyingHitFeelTuning::MakeSwiftSlashPreset(),
+        FPoyingHitFeelTuning::MakeCinematicBrutalPreset()
+    };
+    for (const FPoyingHitFeelTuning& p : presets) {
+        assert(p.LightHitStopMs < p.HeavyHitStopMs);
+        assert(p.HeavyHitStopMs < p.MusouHitStopMs);
+    }
+
+    // 21d. Enemy micro-shake oscillates within [-Amp, +Amp] while active and returns 0 when expired
+    const float amp = guandao.EnemyMicroShakeCm;
+    const float hz = guandao.EnemyMicroShakeHz;
+    bool sawPositive = false;
+    bool sawNegative = false;
+    for (int i = 0; i < 64; ++i) {
+        const float elapsed = static_cast<float>(i) * 0.001f;
+        const float offset = PoyingEvaluateMicroShakeOffset(elapsed, 0.05f, amp, hz);
+        assert(offset >= -amp - 1e-4f && offset <= amp + 1e-4f);
+        if (offset > 0.5f) sawPositive = true;
+        if (offset < -0.5f) sawNegative = true;
+    }
+    assert(sawPositive && sawNegative);
+    assert(PoyingEvaluateMicroShakeOffset(0.012f, 0.0f, amp, hz) == 0.0f);
+    assert(PoyingEvaluateMicroShakeOffset(0.012f, -0.02f, amp, hz) == 0.0f);
+}
+
+} // namespace
 void advance(Training& g, int steps){for(int i=0;i<steps;++i)g.step(1.f/120,{});}
 int main(){
     Training g;
@@ -396,6 +553,12 @@ int main(){
         // Extended range with Musou AuraTier (maxRangeCm = 820cm)
         assert(std::abs(computeGapCloserSlideCm(780.f, 210.f, computeAuraStats(120).gapCloseMaxRangeCm) - 635.f) < 1e-4f);
     }
+
+    // 20. Crowd LOD Distance Budgeting, Benchmark Frame-Time Math & Pool Reuse Invariants
+    TestSuite20_CrowdPoolAndBenchmarkMetrics();
+
+    // 21. Core/PoyingHitFeelConfig: 3-Phase Attack PlayRate Curves, Preset HitStop Monotonicity & Micro-Shake
+    TestSuite21_HitFeelCurvesAndMicroShake();
 
     return 0;
 }

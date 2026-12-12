@@ -4,6 +4,7 @@
 #include "Components/SceneComponent.h"
 #include "Engine/World.h"
 #include "World/PoyingBattleOutpost.h"
+#include "World/PoyingPoolSubsystem.h"
 
 APoyingArmySpawner::APoyingArmySpawner()
 {
@@ -70,6 +71,12 @@ void APoyingArmySpawner::QueueAllyWaveSpawn(int32 AllyCount)
         Entry.TargetOutpost.Reset();
         PendingQueue.Add(Entry);
     }
+}
+
+void APoyingArmySpawner::CancelPendingSpawns()
+{
+    PendingQueue.Reset();
+    QueueHeadIndex = 0;
 }
 
 void APoyingArmySpawner::Tick(float DeltaSeconds)
@@ -146,10 +153,23 @@ AActor* APoyingArmySpawner::ExecuteSingleSpawn(const FPendingSpawnEntry& Entry)
         ? FRotator(0.f, 90.f, 0.f)
         : FRotator(0.f, -90.f, 0.f);
 
-    FActorSpawnParameters SpawnParams;
-    SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+    AActor* SpawnedActor = nullptr;
+    if (!Entry.bIsAlly && Entry.UnitClass->IsChildOf(APoyingEnemyCharacter::StaticClass()))
+    {
+        if (UPoyingPoolSubsystem* Pool = World->GetSubsystem<UPoyingPoolSubsystem>())
+        {
+            TSubclassOf<APoyingEnemyCharacter> EnemySubClass(Entry.UnitClass.Get());
+            SpawnedActor = Pool->SpawnPooledEnemy(EnemySubClass, SpawnLoc, SpawnRot);
+        }
+    }
 
-    AActor* SpawnedActor = World->SpawnActor<AActor>(Entry.UnitClass.Get(), SpawnLoc, SpawnRot, SpawnParams);
+    if (!SpawnedActor)
+    {
+        FActorSpawnParameters SpawnParams;
+        SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+        SpawnedActor = World->SpawnActor<AActor>(Entry.UnitClass.Get(), SpawnLoc, SpawnRot, SpawnParams);
+    }
+
     if (!SpawnedActor)
     {
         return nullptr;

@@ -405,7 +405,7 @@ void UPoyingCombatComponent::OnMoveMontageEnded()
     }
     if (bEndedLightAttack)
     {
-        PostAttackRecoveryTimer = 0.35f;
+        PostAttackRecoveryTimer = 0.08f;
     }
     FallbackStruckActors.Reset();
     if (BladeTrace.IsValid())
@@ -447,6 +447,43 @@ bool UPoyingCombatComponent::IsBladePulseWindowOpen() const
 int32 UPoyingCombatComponent::GetCurrentAuraTier() const
 {
     return static_cast<int32>(CurrentAura.tier);
+}
+
+bool UPoyingCombatComponent::GetCurrentAttackCurveProgress(float& OutAlpha, bool& bOutHeavyOrCharge) const
+{
+    if (CurrentMove == EPoyingMoveType::Idle ||
+        CurrentMove == EPoyingMoveType::Dodge ||
+        CurrentMove == EPoyingMoveType::Guard)
+    {
+        OutAlpha = 0.f;
+        bOutHeavyOrCharge = false;
+        return false;
+    }
+
+    float TotalDuration = 0.f;
+    if (!bUsingFallbackMoveTimer && ActiveWeaponData)
+    {
+        if (const UPoyingMoveDataAsset* MoveAsset = ActiveWeaponData->FindMove(CurrentMove))
+        {
+            TotalDuration = MoveAsset->WindupTime + MoveAsset->ActiveTime + MoveAsset->RecoveryTime;
+        }
+    }
+    if (TotalDuration <= KINDA_SMALL_NUMBER)
+    {
+        const camp::HeroStyle CoreStyle = (HeroOwner.IsValid() && HeroOwner->GetWeaponStyle() == EPoyingWeaponStyle::TwinHalberd)
+            ? camp::HeroStyle::TwinHalberd
+            : camp::HeroStyle::Guandao;
+        const camp::Swing SwingData = GetSwingDataForMove(CurrentMove, CoreStyle);
+        TotalDuration = SwingData.prep + SwingData.active + SwingData.recover;
+    }
+
+    OutAlpha = (TotalDuration > KINDA_SMALL_NUMBER)
+        ? FMath::Clamp(MoveElapsedSeconds / TotalDuration, 0.f, 1.f)
+        : 0.f;
+    bOutHeavyOrCharge = IsHeavyOrChargeMove(CurrentMove)
+        || (CurrentMove == EPoyingMoveType::Musou)
+        || (CurrentMove == EPoyingMoveType::Light6);
+    return true;
 }
 
 void UPoyingCombatComponent::RegisterComboHits(int32 AddedHits)
@@ -720,6 +757,9 @@ bool UPoyingCombatComponent::TriggerSwitchCancelAttack()
         const FVector ToCluster = ClusterPoint - EnemyLoc;
         const float DistToCluster = static_cast<float>(ToCluster.Size2D());
 
+        const float SwitchHitStopSec = HitFeelTuning.LightHitStopMs * 0.001f;
+        const FVector SwitchSlashDir = HeroOwner->GetActorRightVector().GetSafeNormal2D();
+
         FPoyingHitRequest Req{};
         Req.Attacker = HeroOwner.Get();
         Req.HitLocation = EnemyLoc + FVector(0.f, 0.f, 45.f);
@@ -727,6 +767,11 @@ bool UPoyingCombatComponent::TriggerSwitchCancelAttack()
         Req.bBreaksFrontalShield = true;
         Req.bHeavyImpact = false;
         Req.PoiseDamage = 24.f * CurrentAura.poiseDamageMult;
+        Req.HitStopSec = SwitchHitStopSec;
+        Req.MicroShakeCm = HitFeelTuning.EnemyMicroShakeCm;
+        Req.TorsoSnapDeg = HitFeelTuning.EnemyTorsoSnapDeg;
+        Req.bDelayLaunch = HitFeelTuning.bEnableDelayedLaunch;
+        Req.SlashTangentDir = !SwitchSlashDir.IsNearlyZero() ? SwitchSlashDir : FVector::RightVector;
 
         if (bRegularEnemy && DistToCluster > 18.f)
         {
@@ -766,10 +811,15 @@ bool UPoyingCombatComponent::TriggerSwitchCancelAttack()
         }
     }
 
-    TriggerCameraFovKick(bTriggeredDuringPulse ? 5.2f : 3.6f);
     if (StruckEnemies > 0)
     {
-        TriggerCameraShake(7.5f, 0.14f);
+        const FVector SwitchSlashDir = HeroOwner->GetActorRightVector().GetSafeNormal2D();
+        HeroOwner->TriggerSelectiveHitStop(HitFeelTuning.LightHitStopMs * 0.001f);
+        HeroOwner->TriggerDirectionalImpactCamera(
+            !SwitchSlashDir.IsNearlyZero() ? SwitchSlashDir : FVector::RightVector,
+            bTriggeredDuringPulse,
+            false,
+            1.f);
     }
     OnSwingStarted.Broadcast(EPoyingMoveType::Whirl);
     return true;
@@ -979,6 +1029,10 @@ int32 UPoyingCombatComponent::ExecuteMidAirHoverSlashSweep(int32 AirStep, float 
         const FVector ToSuspend = JuggleSuspendPoint - EnemyLoc;
         const float DistToSuspend = static_cast<float>(ToSuspend.Size2D());
 
+        const float AirComboSign = ((AirStep % 2) == 0) ? -1.f : 1.f;
+        const FVector AirRight = HeroOwner->GetActorRightVector().GetSafeNormal2D();
+        const FVector AirSlashDir = (!AirRight.IsNearlyZero() ? AirRight : FVector::RightVector) * AirComboSign;
+
         FPoyingHitRequest Req{};
         Req.Attacker = HeroOwner.Get();
         Req.HitLocation = EnemyLoc + FVector(0.f, 0.f, 45.f);
@@ -986,6 +1040,11 @@ int32 UPoyingCombatComponent::ExecuteMidAirHoverSlashSweep(int32 AirStep, float 
         Req.bBreaksFrontalShield = (AirStep >= 3);
         Req.bHeavyImpact = false;
         Req.PoiseDamage = ((AirStep >= 3) ? 20.f : 14.f) * CurrentAura.poiseDamageMult;
+        Req.HitStopSec = HitFeelTuning.LightHitStopMs * 0.001f;
+        Req.MicroShakeCm = HitFeelTuning.EnemyMicroShakeCm;
+        Req.TorsoSnapDeg = HitFeelTuning.EnemyTorsoSnapDeg;
+        Req.bDelayLaunch = false;
+        Req.SlashTangentDir = AirSlashDir;
 
         if (bEnemyAirborne)
         {
@@ -1038,7 +1097,11 @@ int32 UPoyingCombatComponent::ExecuteMidAirHoverSlashSweep(int32 AirStep, float 
 
     if (HitEnemies > 0)
     {
-        TriggerCameraShake(4.0f, 0.08f);
+        const float AirComboSign = ((AirStep % 2) == 0) ? -1.f : 1.f;
+        const FVector AirRight = HeroOwner->GetActorRightVector().GetSafeNormal2D();
+        const FVector AirSlashDir = (!AirRight.IsNearlyZero() ? AirRight : FVector::RightVector) * AirComboSign;
+        HeroOwner->TriggerSelectiveHitStop(HitFeelTuning.LightHitStopMs * 0.001f);
+        HeroOwner->TriggerDirectionalImpactCamera(AirSlashDir, AirStep >= 3, false, AirComboSign);
     }
     OnSwingStarted.Broadcast(StepMove);
     return HitEnemies;
@@ -1125,6 +1188,11 @@ int32 UPoyingCombatComponent::ExecuteAirPlungeLandingImpact(float SlamRadiusCm)
         Req.bBreaksFrontalShield = true;
         Req.bHeavyImpact = true;
         Req.PoiseDamage = 36.f * CurrentAura.poiseDamageMult;
+        Req.HitStopSec = HitFeelTuning.HeavyHitStopMs * 0.001f;
+        Req.MicroShakeCm = HitFeelTuning.EnemyMicroShakeCm;
+        Req.TorsoSnapDeg = HitFeelTuning.EnemyTorsoSnapDeg;
+        Req.bDelayLaunch = HitFeelTuning.bEnableDelayedLaunch;
+        Req.SlashTangentDir = HeroOwner->GetActorForwardVector().GetSafeNormal2D();
 
         const FPoyingHitResult Outcome = Enemy->ReceiveBladeHit(Req);
         OnHitConfirmed.Broadcast(Enemy, Outcome.FinalDamage, Outcome.bBlockedByShield);
@@ -1157,11 +1225,20 @@ int32 UPoyingCombatComponent::ExecuteAirPlungeLandingImpact(float SlamRadiusCm)
         }
     }
 
-    TriggerCameraFovKick(4.2f);
-    TriggerCameraShake(StruckEnemies > 0 ? 12.5f : 7.0f, 0.16f);
     if (StruckEnemies > 0)
     {
+        const FVector SlamForward = HeroOwner->GetActorForwardVector().GetSafeNormal2D();
+        HeroOwner->TriggerSelectiveHitStop(HitFeelTuning.HeavyHitStopMs * 0.001f);
+        HeroOwner->TriggerDirectionalImpactCamera(
+            !SlamForward.IsNearlyZero() ? SlamForward : FVector::ForwardVector,
+            true,
+            false,
+            1.f);
         OnCalloutTriggered.Broadcast(EPoyingCalloutType::AirSlam, 0.95f);
+    }
+    else
+    {
+        TriggerCameraFovKick(3.0f);
     }
     return StruckEnemies;
 }
@@ -1263,11 +1340,11 @@ bool UPoyingCombatComponent::CanConsumeQueuedInputNow() const
                 CurrentMove == EPoyingMoveType::Light4 ||
                 CurrentMove == EPoyingMoveType::Light5)
             {
-                CancelTail = 0.16f; // Opens after 0.56s (prep 0.16 + active 0.24 + 0.16)
+                CancelTail = 0.06f; // Opens at 0.44s (prep 0.16 + active 0.22 + 0.06); buffered clicks in [0.22s .. 0.62s] chain cleanly
             }
             else if (CurrentMove == EPoyingMoveType::Chop || CurrentMove == EPoyingMoveType::Light6)
             {
-                CancelTail = 0.18f; // Opens after 0.62s (prep 0.18 + active 0.26 + 0.18)
+                CancelTail = 0.08f; // Opens at 0.50s (prep 0.18 + active 0.24 + 0.08); buffered clicks in [0.28s .. 0.70s] chain cleanly
             }
         }
         return MoveElapsedSeconds >= SwingData.prep + SwingData.active + CancelTail;
@@ -1543,7 +1620,6 @@ void UPoyingCombatComponent::TickFallbackMove(float DeltaTime)
         return;
     }
 
-    const camp::Move CoreMove = ToCoreMove(CurrentMove);
     const camp::HeroStyle CoreStyle = (HeroOwner->GetWeaponStyle() == EPoyingWeaponStyle::TwinHalberd)
         ? camp::HeroStyle::TwinHalberd
         : camp::HeroStyle::Guandao;
@@ -1952,7 +2028,6 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
         return;
     }
 
-    const camp::Move CoreMove = ToCoreMove(CurrentMove);
     const camp::HeroStyle CoreStyle = (HeroOwner->GetWeaponStyle() == EPoyingWeaponStyle::TwinHalberd)
         ? camp::HeroStyle::TwinHalberd
         : camp::HeroStyle::Guandao;
@@ -2087,6 +2162,40 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
         Req.PoiseDamage = FMath::Max(Req.PoiseDamage * 1.6f, 65.f);
     }
 
+    int32 ComboStep = 0;
+    switch (CurrentMove)
+    {
+    case EPoyingMoveType::Light:  ComboStep = 0; break;
+    case EPoyingMoveType::Return: ComboStep = 1; break;
+    case EPoyingMoveType::Chop:   ComboStep = 2; break;
+    case EPoyingMoveType::Light4: ComboStep = 3; break;
+    case EPoyingMoveType::Light5: ComboStep = 4; break;
+    case EPoyingMoveType::Light6: ComboStep = 5; break;
+    default:                      ComboStep = CurrentSwingHits; break;
+    }
+    const float ComboSign = ((ComboStep % 2) == 0) ? 1.f : -1.f;
+    const FVector HeroForward2D = HeroOwner->GetActorForwardVector().GetSafeNormal2D();
+    const FVector HeroRight2D = HeroOwner->GetActorRightVector().GetSafeNormal2D();
+    const bool bThrustOrHeavySlam =
+        (CurrentMove == EPoyingMoveType::C3_Rush ||
+         CurrentMove == EPoyingMoveType::AirSlam ||
+         CurrentMove == EPoyingMoveType::C6_Finisher ||
+         CurrentMove == EPoyingMoveType::Lift);
+    const FVector SlashDir = bThrustOrHeavySlam
+        ? (!HeroForward2D.IsNearlyZero() ? HeroForward2D : FVector::ForwardVector)
+        : ((!HeroRight2D.IsNearlyZero() ? HeroRight2D : FVector::RightVector) * ComboSign);
+
+    const bool bMusouMove = (CurrentMove == EPoyingMoveType::Musou);
+    const float HitStopSec = (bMusouMove
+        ? HitFeelTuning.MusouHitStopMs
+        : (Req.bHeavyImpact ? HitFeelTuning.HeavyHitStopMs : HitFeelTuning.LightHitStopMs)) * 0.001f;
+
+    Req.HitStopSec = HitStopSec;
+    Req.MicroShakeCm = HitFeelTuning.EnemyMicroShakeCm;
+    Req.TorsoSnapDeg = HitFeelTuning.EnemyTorsoSnapDeg;
+    Req.bDelayLaunch = HitFeelTuning.bEnableDelayedLaunch;
+    Req.SlashTangentDir = SlashDir;
+
     const FPoyingHitResult Outcome = Enemy->ReceiveBladeHit(Req);
     OnHitConfirmed.Broadcast(Enemy, Outcome.FinalDamage, Outcome.bBlockedByShield);
 
@@ -2097,8 +2206,7 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
         {
             bFrozenOnceThisSwing = true;
             CurrentSwingHitstopUsedSec = CoreTiming.guardStop;
-            HeroOwner->ApplyLocalHitstop(CoreTiming.guardStop, 0.02f);
-            Enemy->ApplyLocalHitstop(CoreTiming.guardStop, 0.02f);
+            HeroOwner->TriggerSelectiveHitStop(CoreTiming.guardStop);
         }
         return;
     }
@@ -2106,7 +2214,6 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
     bool bBroadcastedGuardBreakCallout = false;
     if (Outcome.bGuardBroken)
     {
-        TriggerCameraFovKick(6.f);
         OnCalloutTriggered.Broadcast(EPoyingCalloutType::GuardBreak, 1.0f);
         bBroadcastedGuardBreakCallout = true;
         if (UGameInstance* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr)
@@ -2117,17 +2224,11 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
             }
         }
     }
-    else if (Req.bHeavyImpact || CurrentMove == EPoyingMoveType::Musou)
-    {
-        TriggerCameraFovKick(4.5f);
-    }
 
     if (bRiposteHit)
     {
         const bool bFirstRiposteHitThisSwing = !bRiposteConsumedThisSwing;
         bRiposteConsumedThisSwing = true;
-        TriggerCameraFovKick(7.0f);
-        TriggerCameraShake(14.0f, 0.20f);
         if (bFirstRiposteHitThisSwing && !bBroadcastedGuardBreakCallout)
         {
             OnCalloutTriggered.Broadcast(EPoyingCalloutType::GuardBreak, 1.15f);
@@ -2156,18 +2257,8 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
     RegisterComboHits(1);
     AddMusou(MoveAsset ? MoveAsset->MusouGainPerHit : (Req.bHeavyImpact ? 13.f : 9.f));
 
-    if (CurrentMove == EPoyingMoveType::Musou || CurrentMove == EPoyingMoveType::C6_Finisher)
-    {
-        TriggerCameraShake(18.0f, 0.24f);
-    }
-    else if (Req.bHeavyImpact)
-    {
-        TriggerCameraShake(11.0f, 0.16f);
-    }
-    else
-    {
-        TriggerCameraShake(3.5f, 0.09f);
-    }
+    // Directional spring-damped camera punch + dynamic FOV snap + micro roll kick
+    HeroOwner->TriggerDirectionalImpactCamera(SlashDir, Req.bHeavyImpact || Outcome.bGuardBroken || bRiposteHit, bMusouMove, ComboSign);
 
     if (Outcome.bKilled)
     {
@@ -2193,17 +2284,12 @@ void UPoyingCombatComponent::HandleBladeHitActor(AActor* HitActor, const FHitRes
         }
     }
 
-    // Apply local hitstop capped per swing (never global time dilation for normal hits)
-    if (CurrentMove != EPoyingMoveType::Musou)
+    // Selective attacker HitStop (freezes ONLY attacker skeletal mesh; world/particles/camera stay smooth)
+    if (!bFrozenOnceThisSwing && HitStopSec > 0.f)
     {
-        const float AddStopSec = camp::computeAdditionalHitstop(CoreMove, CoreTiming, bFrozenOnceThisSwing, CurrentSwingHitstopUsedSec);
-        if (AddStopSec > 0.f)
-        {
-            bFrozenOnceThisSwing = true;
-            CurrentSwingHitstopUsedSec += AddStopSec;
-            HeroOwner->ApplyLocalHitstop(AddStopSec, 0.02f);
-            Enemy->ApplyLocalHitstop(AddStopSec, 0.02f);
-        }
+        bFrozenOnceThisSwing = true;
+        CurrentSwingHitstopUsedSec = HitStopSec;
+        HeroOwner->TriggerSelectiveHitStop(HitStopSec);
     }
 }
 
@@ -2366,30 +2452,30 @@ camp::Swing UPoyingCombatComponent::GetSwingDataForMove(EPoyingMoveType InMove, 
     {
         camp::Swing Swing = camp::swing(ToCoreMove(InMove), Style);
         Swing.prep = 0.16f;
-        Swing.active = 0.24f;
-        Swing.recover = 0.34f;
+        Swing.active = 0.22f;
+        Swing.recover = 0.24f;
         return Swing;
     }
     case EPoyingMoveType::Chop:
     {
         camp::Swing Swing = camp::swing(ToCoreMove(InMove), Style);
         Swing.prep = 0.18f;
-        Swing.active = 0.26f;
-        Swing.recover = 0.42f;
+        Swing.active = 0.24f;
+        Swing.recover = 0.28f;
         return Swing;
     }
     case EPoyingMoveType::Light4:
         return bTwin
-            ? camp::Swing{0.16f, 0.24f, 0.34f, -1.40f,  1.40f, 2.45f, 2.0f, 2}
-            : camp::Swing{0.16f, 0.24f, 0.34f, -1.50f,  1.50f, 2.65f, 2.2f, 2};
+            ? camp::Swing{0.16f, 0.22f, 0.24f, -1.40f,  1.40f, 2.45f, 2.0f, 2}
+            : camp::Swing{0.16f, 0.22f, 0.24f, -1.50f,  1.50f, 2.65f, 2.2f, 2};
     case EPoyingMoveType::Light5:
         return bTwin
-            ? camp::Swing{0.16f, 0.24f, 0.34f,  1.55f, -1.55f, 2.55f, 2.2f, 2}
-            : camp::Swing{0.16f, 0.24f, 0.34f,  1.65f, -1.65f, 2.75f, 2.4f, 2};
+            ? camp::Swing{0.16f, 0.22f, 0.24f,  1.55f, -1.55f, 2.55f, 2.2f, 2}
+            : camp::Swing{0.16f, 0.22f, 0.24f,  1.65f, -1.65f, 2.75f, 2.4f, 2};
     case EPoyingMoveType::Light6:
         return bTwin
-            ? camp::Swing{0.18f, 0.26f, 0.42f, -2.00f,  2.00f, 2.95f, 5.8f, 3}
-            : camp::Swing{0.18f, 0.26f, 0.42f, -2.10f,  2.10f, 3.15f, 6.2f, 3};
+            ? camp::Swing{0.18f, 0.24f, 0.28f, -2.00f,  2.00f, 2.95f, 5.8f, 3}
+            : camp::Swing{0.18f, 0.24f, 0.28f, -2.10f,  2.10f, 3.15f, 6.2f, 3};
     case EPoyingMoveType::C3_Rush:
         return bTwin
             ? camp::Swing{0.105f, 0.130f, 0.23f, -1.10f,  1.10f, 2.95f, 5.2f, 3}

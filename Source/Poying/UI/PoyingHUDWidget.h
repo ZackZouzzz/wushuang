@@ -141,6 +141,18 @@ protected:
     TObjectPtr<UTextBlock> ControlHintsText;
 
     UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UBorder> PerfTelemetryBackdrop;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UTextBlock> PerfTelemetryText;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UBorder> BenchmarkBannerContainer;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UTextBlock> BenchmarkBannerText;
+
+    UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UBorder> VictoryStampOverlay;
 
     UPROPERTY(meta = (BindWidgetOptional))
@@ -181,6 +193,7 @@ private:
     float DisplayedMoraleRatio = 0.5f;
     float BossScanAccumulator = 0.15f;
     float DirectorScanAccumulator = 0.25f;
+    float PerfTelemetryAccumulator = 0.10f;
     float ComboRankBounceTimer = 0.f;
     float BladePulsePopTimer = 0.f;
     float BattleFeedClock = 0.f;
@@ -198,4 +211,6 @@ private:
     int32 LastObservedHulaoPhase = 0;
     FString CachedVictoryRankLetter;
     FString LastActiveBuffsString;
+    FString LastPerfTelemetryString;
+    FString LastBenchmarkStatusString;
 };

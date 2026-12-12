@@ -93,16 +93,14 @@ def load_existing_assets():
     }
 
 
-def ensure_dry_brush_material(assets):
-    """Ensure an earthy olive-ochre MaterialInstanceConstant for battlefield dry brush tufts."""
+def ensure_tinted_material(assets, mic_name: str, color_rgba, fallback_key: str = "M_Camp_Earth"):
+    """Ensure a MaterialInstanceConstant under HULAO_MAT_DIR with the given LinearColor tint."""
     ensure_dir(HULAO_MAT_DIR)
-    mic_name = "MI_Hulao_DryBrush"
     mic_path = f"{HULAO_MAT_DIR}/{mic_name}"
-    parent_mat = assets.get("BasicShapeMaterial") or assets.get("M_Camp_Earth")
+    parent_mat = assets.get("BasicShapeMaterial") or assets.get(fallback_key)
     if parent_mat is None:
-        return assets.get("M_Camp_Earth")
+        return assets.get(fallback_key)
 
-    mic = None
     try:
         if EDITOR_ASSET.does_asset_exist(mic_path):
             mic = EDITOR_ASSET.load_asset(mic_path)
@@ -111,11 +109,11 @@ def ensure_dry_brush_material(assets):
             mic = ASSET_TOOLS.create_asset(mic_name, HULAO_MAT_DIR, unreal.MaterialInstanceConstant, factory)
         if mic is not None:
             mic.set_editor_property("parent", parent_mat)
-            olive_ochre = unreal.LinearColor(0.36, 0.34, 0.16, 1.0)
+            tint = unreal.LinearColor(*color_rgba)
             for param_name in ("Color", "BaseColor"):
                 try:
                     unreal.MaterialEditingLibrary.set_material_instance_vector_parameter_value(
-                        mic, param_name, olive_ochre
+                        mic, param_name, tint
                     )
                 except Exception:
                     pass
@@ -126,8 +124,13 @@ def ensure_dry_brush_material(assets):
             EDITOR_ASSET.save_loaded_asset(mic)
             return mic
     except Exception as exc:
-        unreal.log_warning(f"[build_hulao_grand_pass] Dry brush material fallback to M_Camp_Earth: {exc}")
-    return assets.get("M_Camp_Earth")
+        unreal.log_warning(f"[build_hulao_grand_pass] Tinted material '{mic_name}' fallback to {fallback_key}: {exc}")
+    return assets.get(fallback_key)
+
+
+def ensure_dry_brush_material(assets):
+    """Ensure an earthy olive-ochre MaterialInstanceConstant for battlefield dry brush tufts."""
+    return ensure_tinted_material(assets, "MI_Hulao_DryBrush", (0.36, 0.34, 0.16, 1.0), "M_Camp_Earth")
 
 
 def ensure_blueprint(bp_name: str, package_path: str, parent_class):
@@ -242,6 +245,8 @@ def ensure_hulao_blueprints(assets):
     try_set_prop(spawner_cdo, "shield_class", assets["BP_Enemy_Shield"].generated_class())
     try_set_prop(spawner_cdo, "archer_class", assets["BP_Enemy_Archer"].generated_class())
     try_set_prop(spawner_cdo, "captain_class", assets["BP_Enemy_Captain"].generated_class())
+    try_set_prop(spawner_cdo, "max_spawns_per_frame", 6)
+    try_set_prop(spawner_cdo, "spawn_radius_cm", 1650.0)
     compile_and_save_bp(bp_spawner)
     bps["BP_ArmySpawner"] = bp_spawner
 
@@ -779,6 +784,8 @@ def build_zone1_south_coalition_camp(actor_sub, assets, bps):
     ally_spawner.set_actor_label("AllySouthSpawner")
     try_set_prop(ally_spawner, "b_spawn_allies", True)
     try_set_prop(ally_spawner, "spawn_allies", True)
+    try_set_prop(ally_spawner, "max_spawns_per_frame", 6)
+    try_set_prop(ally_spawner, "spawn_radius_cm", 1650.0)
     tag_autogen(ally_spawner)
 
     return ally_spawner
@@ -851,6 +858,8 @@ def build_zone2_central_battlefield(actor_sub, assets, bps):
     )
     central_spawner.set_actor_label("CentralEnemySpawner")
     try_set_prop(central_spawner, "b_spawn_allies", False)
+    try_set_prop(central_spawner, "max_spawns_per_frame", 6)
+    try_set_prop(central_spawner, "spawn_radius_cm", 1800.0)
     tag_autogen(central_spawner)
 
     return central_spawner
@@ -931,6 +940,8 @@ def build_zone3_enemy_outposts(actor_sub, assets, bps):
         )
         spawner.set_actor_label(spawner_label)
         try_set_prop(spawner, "b_spawn_allies", False)
+        try_set_prop(spawner, "max_spawns_per_frame", 6)
+        try_set_prop(spawner, "spawn_radius_cm", 1650.0)
         tag_autogen(spawner)
 
         results[label] = outpost
@@ -1212,6 +1223,8 @@ def build_zone6_rear_dong_zhuo_camp(actor_sub, assets, bps):
     )
     dz_spawner.set_actor_label("DongZhuoCampSpawner")
     try_set_prop(dz_spawner, "b_spawn_allies", False)
+    try_set_prop(dz_spawner, "max_spawns_per_frame", 6)
+    try_set_prop(dz_spawner, "spawn_radius_cm", 1650.0)
     tag_autogen(dz_spawner)
 
     return dz_spawner
@@ -1409,6 +1422,271 @@ def build_natural_battlefield_scatter(actor_sub, assets):
     )
 
 
+def _append_war_banner_instance(flag_xforms, pole_xforms, x: float, y: float, z_base: float, flag_side_sign: float, height_scale: float = 1.0):
+    """Append a tall Han-dynasty war banner (pole + horizontal crossbar + vertical pennant) into ISM lists."""
+    pole_h = 620.0 * height_scale
+    pole_xforms.append(
+        make_transform(
+            unreal.Vector(x, y, z_base + pole_h * 0.5),
+            unreal.Vector(0.18 * height_scale, 0.18 * height_scale, pole_h / 100.0),
+        )
+    )
+    pole_xforms.append(
+        make_transform(
+            unreal.Vector(x + flag_side_sign * 72.0 * height_scale, y, z_base + pole_h * 0.94),
+            unreal.Vector(0.10 * height_scale, 0.10 * height_scale, 1.55 * height_scale),
+            unreal.Rotator(roll=0.0, pitch=90.0, yaw=0.0),
+        )
+    )
+    flag_xforms.append(
+        make_transform(
+            unreal.Vector(x + flag_side_sign * 85.0 * height_scale, y, z_base + pole_h * 0.69),
+            unreal.Vector(1.55 * height_scale, 0.08, 3.0 * height_scale),
+        )
+    )
+
+
+def _append_cheval_de_frise(xforms, x: float, y: float, yaw_deg: float, length_scale: float = 4.2):
+    """Append an angled timber cheval-de-frise (拒马) barricade (spine + 3 X-crossed stake pairs) into an ISM list."""
+    rad = math.radians(yaw_deg)
+    cos_y = math.cos(rad)
+    sin_y = math.sin(rad)
+
+    xforms.append(
+        make_transform(
+            unreal.Vector(x, y, 78.0),
+            unreal.Vector(length_scale, 0.34, 0.34),
+            unreal.Rotator(roll=0.0, pitch=0.0, yaw=yaw_deg),
+        )
+    )
+    for local_offset in (-135.0, 0.0, 135.0):
+        sx = x + local_offset * cos_y
+        sy = y + local_offset * sin_y
+        for roll_deg in (42.0, -42.0):
+            xforms.append(
+                make_transform(
+                    unreal.Vector(sx, sy, 82.0),
+                    unreal.Vector(0.22, 0.22, 2.35),
+                    unreal.Rotator(roll=roll_deg, pitch=0.0, yaw=yaw_deg),
+                )
+            )
+
+
+def _append_tripod_brazier(iron_xforms, ember_xforms, x: float, y: float, z_base: float = 0.0, scale: float = 1.0):
+    """Append a dark-iron tripod brazier (3 legs + fire basin) and glowing ember core into ISM lists."""
+    for leg_i in range(3):
+        ang = (2.0 * math.pi * leg_i) / 3.0
+        lx = x + math.cos(ang) * 32.0 * scale
+        ly = y + math.sin(ang) * 32.0 * scale
+        iron_xforms.append(
+            make_transform(
+                unreal.Vector(lx, ly, z_base + 76.0 * scale),
+                unreal.Vector(0.14 * scale, 0.14 * scale, 1.65 * scale),
+                unreal.Rotator(roll=0.0, pitch=14.0, yaw=math.degrees(ang)),
+            )
+        )
+    iron_xforms.append(
+        make_transform(
+            unreal.Vector(x, y, z_base + 150.0 * scale),
+            unreal.Vector(1.18 * scale, 1.18 * scale, 0.42 * scale),
+        )
+    )
+    ember_xforms.append(
+        make_transform(
+            unreal.Vector(x, y, z_base + 188.0 * scale),
+            unreal.Vector(0.92 * scale, 0.92 * scale, 0.78 * scale),
+        )
+    )
+
+
+def build_epic_siege_atmosphere_props(actor_sub, assets):
+    """
+    Sprint 24 Epic Visual & Siege Atmosphere Polish (100% ISM-batched & AUTO_GEN_TAG):
+    1. Grand War Banner Forests: HulaoCoalitionBanners_ISM (cobalt/gold) + HulaoDongZhuoBanners_ISM (crimson/black)
+    2. Epic Siege Battlefield Props: HulaoSiegeBarricades_ISM (cheval-de-frise / 拒马)
+       + HulaoSiegeBraziers_ISM (dark-iron tripod braziers with glowing ember cores)
+       + 6 warm amber PointLights at Gatehouse Archway & Lu Bu Arena entrance.
+    """
+    cube_mesh = assets["Cube"]
+    cyl_mesh = assets["Cylinder"]
+    cone_mesh = assets.get("Cone") or assets.get("Sphere") or cyl_mesh
+    timber_mat = assets["M_Camp_Timber"]
+
+    cobalt_mat = ensure_tinted_material(assets, "MI_Hulao_CoalitionCobalt", (0.10, 0.24, 0.62, 1.0), "M_Camp_BannerRed")
+    gold_mat = ensure_tinted_material(assets, "MI_Hulao_CoalitionGold", (0.82, 0.64, 0.18, 1.0), "M_Camp_Timber")
+    crimson_mat = ensure_tinted_material(assets, "MI_Hulao_DongZhuoCrimson", (0.58, 0.06, 0.06, 1.0), "M_Camp_BannerRed")
+    dark_iron_mat = ensure_tinted_material(assets, "MI_Hulao_DarkIron", (0.09, 0.09, 0.11, 1.0), "M_Camp_Stone")
+    ember_mat = ensure_tinted_material(assets, "MI_Hulao_EmberGlow", (1.0, 0.36, 0.06, 1.0), "M_Camp_BannerRed")
+
+    # ------------------------------------------------------------------
+    # 1. Grand War Banner Forests (bCastShadow=False, bEnableCollision=False, EndCullDistanceCm=35000)
+    # ------------------------------------------------------------------
+    coalition_flags = []
+    coalition_poles = []
+    # South Coalition Camp war road edges (Y = -28000 .. -16000, X = +-1450)
+    for by in range(-28000, -15500, 1500):
+        _append_war_banner_instance(coalition_flags, coalition_poles, -1450.0, float(by), 0.0, -1.0, 1.15)
+        _append_war_banner_instance(coalition_flags, coalition_poles, 1450.0, float(by), 0.0, 1.0, 1.15)
+
+    spawn_ism_batch(
+        actor_sub,
+        "HulaoCoalitionBanners_ISM",
+        cube_mesh,
+        cobalt_mat,
+        coalition_flags,
+        enable_collision=False,
+        cast_shadow=False,
+        end_cull_distance_cm=35000,
+    )
+    spawn_ism_batch(
+        actor_sub,
+        "HulaoCoalitionBanners_GoldPoles_ISM",
+        cyl_mesh,
+        gold_mat,
+        coalition_poles,
+        enable_collision=False,
+        cast_shadow=False,
+        end_cull_distance_cm=35000,
+    )
+
+    dong_zhuo_flags = []
+    dong_zhuo_poles = []
+    # Approach to Lu Bu's Arena (Y = 14000 .. 27000, X = +-1550)
+    for by in range(14000, 27500, 1300):
+        _append_war_banner_instance(dong_zhuo_flags, dong_zhuo_poles, -1550.0, float(by), 0.0, -1.0, 1.25)
+        _append_war_banner_instance(dong_zhuo_flags, dong_zhuo_poles, 1550.0, float(by), 0.0, 1.0, 1.25)
+
+    # Top battlements of the 600m Northern Fortress Wall (Y = 28900, Z = 1050, X = -12000 .. +12000 excluding gatehouse)
+    for bx in range(-12000, 12600, 1200):
+        if abs(bx) < 1600:
+            continue
+        side_sign = -1.0 if bx < 0 else 1.0
+        _append_war_banner_instance(dong_zhuo_flags, dong_zhuo_poles, float(bx), 28900.0, 1050.0, side_sign, 1.2)
+
+    spawn_ism_batch(
+        actor_sub,
+        "HulaoDongZhuoBanners_ISM",
+        cube_mesh,
+        crimson_mat,
+        dong_zhuo_flags,
+        enable_collision=False,
+        cast_shadow=False,
+        end_cull_distance_cm=35000,
+    )
+    spawn_ism_batch(
+        actor_sub,
+        "HulaoDongZhuoBanners_BlackPoles_ISM",
+        cyl_mesh,
+        dark_iron_mat,
+        dong_zhuo_poles,
+        enable_collision=False,
+        cast_shadow=False,
+        end_cull_distance_cm=35000,
+    )
+
+    # ------------------------------------------------------------------
+    # 2. Epic Siege Battlefield Props: Cheval-de-Frise (拒马) Barricades
+    #    Strictly outside main 24m road & combat hubs
+    # ------------------------------------------------------------------
+    siege_barricade_xforms = []
+    candidate_barricades = [
+        # Central Valley clash west & east flanks (Y = -12000 .. +12000, X = +-2600 .. +-7500)
+        (-2900.0, -11200.0, 22.0), (2900.0, -11200.0, -22.0),
+        (-5400.0, -9600.0, 16.0), (5400.0, -9600.0, -16.0),
+        (-3200.0, -6400.0, 28.0), (3200.0, -6400.0, -28.0),
+        (-6600.0, -4800.0, 14.0), (6600.0, -4800.0, -14.0),
+        (-5200.0, -1400.0, 34.0), (5200.0, -1400.0, -34.0),
+        (-7100.0, 1800.0, 18.0), (7100.0, 1800.0, -18.0),
+        (-5600.0, 6800.0, -24.0), (5600.0, 6800.0, 24.0),
+        (-3400.0, 8600.0, -18.0), (3400.0, 8600.0, 18.0),
+        (-6800.0, 10600.0, -12.0), (6800.0, 10600.0, 12.0),
+        (-3100.0, 11800.0, -26.0), (3100.0, 11800.0, 26.0),
+        # Outpost approach flanks (strictly clear of branch roads & outpost hubs)
+        (-7400.0, 2900.0, 20.0), (7400.0, 2900.0, -20.0),
+        (-10200.0, 7400.0, -18.0), (10200.0, 7400.0, 18.0),
+        (-12600.0, 3400.0, 24.0), (12600.0, 3400.0, -24.0),
+        (-13800.0, 8100.0, -22.0), (13800.0, 8100.0, 22.0),
+    ]
+    for bx, by, byaw in candidate_barricades:
+        if _is_in_combat_or_road_clear_zone(bx, by, road_half_width=2400.0):
+            continue
+        _append_cheval_de_frise(siege_barricade_xforms, bx, by, byaw)
+
+    spawn_ism_batch(
+        actor_sub,
+        "HulaoSiegeBarricades_ISM",
+        cube_mesh,
+        timber_mat,
+        siege_barricade_xforms,
+        enable_collision=True,
+        cast_shadow=False,
+        end_cull_distance_cm=28000,
+    )
+
+    # ------------------------------------------------------------------
+    # 3. Epic Siege Braziers (ISM dark-iron tripod + glowing ember cores)
+    #    + 6 warm amber PointLights at Lu Bu Arena entrance & Gatehouse Archway
+    # ------------------------------------------------------------------
+    brazier_iron_xforms = []
+    brazier_ember_xforms = []
+    siege_brazier_locs = [
+        # Lining Lu Bu Arena entrance avenue
+        (-1550.0, 17800.0, 1.05), (1550.0, 17800.0, 1.05),
+        (-2350.0, 18400.0, 1.0), (2350.0, 18400.0, 1.0),
+        (-1550.0, 19800.0, 1.05), (1550.0, 19800.0, 1.05),
+        # Framing the 14m Hulao Main Gate archway
+        (-1050.0, 28450.0, 1.15), (1050.0, 28450.0, 1.15),
+        (-1750.0, 28450.0, 1.05), (1750.0, 28450.0, 1.05),
+        (-1050.0, 29550.0, 1.10), (1050.0, 29550.0, 1.10),
+    ]
+    for bx, by, bscale in siege_brazier_locs:
+        _append_tripod_brazier(brazier_iron_xforms, brazier_ember_xforms, bx, by, 0.0, bscale)
+
+    spawn_ism_batch(
+        actor_sub,
+        "HulaoSiegeBraziers_ISM",
+        cyl_mesh,
+        dark_iron_mat,
+        brazier_iron_xforms,
+        enable_collision=False,
+        cast_shadow=False,
+        end_cull_distance_cm=30000,
+    )
+    spawn_ism_batch(
+        actor_sub,
+        "HulaoSiegeBraziers_Embers_ISM",
+        cone_mesh,
+        ember_mat,
+        brazier_ember_xforms,
+        enable_collision=False,
+        cast_shadow=False,
+        end_cull_distance_cm=30000,
+    )
+
+    amber_lights = [
+        ("LuBuEntrance_SiegeBrazierLight_SW", -1550.0, 17800.0, 275.0),
+        ("LuBuEntrance_SiegeBrazierLight_SE", 1550.0, 17800.0, 275.0),
+        ("LuBuEntrance_SiegeBrazierLight_NW", -1550.0, 19800.0, 275.0),
+        ("LuBuEntrance_SiegeBrazierLight_NE", 1550.0, 19800.0, 275.0),
+        ("HulaoGateArch_SiegeBrazierLight_W", -1050.0, 28450.0, 310.0),
+        ("HulaoGateArch_SiegeBrazierLight_E", 1050.0, 28450.0, 310.0),
+    ]
+    for light_label, lx, ly, lz in amber_lights:
+        light = actor_sub.spawn_actor_from_class(
+            unreal.PointLight,
+            unreal.Vector(lx, ly, lz),
+            unreal.Rotator(roll=0.0, pitch=0.0, yaw=0.0),
+        )
+        light.set_actor_label(light_label)
+        plc = light.point_light_component
+        plc.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
+        plc.set_light_color(unreal.LinearColor(1.0, 0.48, 0.14, 1.0))
+        plc.set_intensity(950.0)
+        plc.set_editor_property("attenuation_radius", 1800.0)
+        plc.set_editor_property("cast_shadows", False)
+        tag_autogen(light)
+
+
 def build_lighting_navmesh_and_wiring(actor_sub, assets, bps, refs):
     # ------------------------------------------------------------------
     # BP_BattlefieldManager wired to all zones, outposts, gate & spawners
@@ -1514,18 +1792,28 @@ def build_lighting_navmesh_and_wiring(actor_sub, assets, bps, refs):
     ppv.set_editor_property("settings", pp_settings)
     tag_autogen(ppv)
 
-    # Battle Atmosphere Actor (ember_count = 44)
+    # Multi-Zone Dynamic Battlefield Atmosphere (3 epic focal zones)
     atmo_cls = load_class_safe("/Script/Poying.PoyingBattleAtmosphereActor")
     if atmo_cls is not None:
-        atmo_actor = actor_sub.spawn_actor_from_class(
-            atmo_cls,
-            unreal.Vector(0.0, 2000.0, 200.0),
-            unreal.Rotator(roll=0.0, pitch=0.0, yaw=0.0),
+        atmo_zones = [
+            ("BattleAtmosphere_CentralValley", unreal.Vector(0.0, 0.0, 50.0), 40),
+            ("BattleAtmosphere_LuBuArena", unreal.Vector(0.0, 23000.0, 50.0), 44),
+            ("BattleAtmosphere_MainGatehouse", unreal.Vector(0.0, 29000.0, 250.0), 44),
+        ]
+        for atmo_label, atmo_loc, ember_cnt in atmo_zones:
+            atmo_actor = actor_sub.spawn_actor_from_class(
+                atmo_cls,
+                atmo_loc,
+                unreal.Rotator(roll=0.0, pitch=0.0, yaw=0.0),
+            )
+            atmo_actor.set_actor_label(atmo_label)
+            try_set_prop(atmo_actor, "ember_count", ember_cnt)
+            tag_autogen(atmo_actor)
+        unreal.log("[build_hulao_grand_pass] Spawned 3 BattleAtmosphere focal zone actors.")
+    else:
+        unreal.log_warning(
+            "[build_hulao_grand_pass] /Script/Poying.PoyingBattleAtmosphereActor not available; skipping multi-zone atmosphere actors."
         )
-        atmo_actor.set_actor_label("BattleAtmosphere")
-        try_set_prop(atmo_actor, "ember_count", 44)
-        tag_autogen(atmo_actor)
-        unreal.log("[build_hulao_grand_pass] Spawned BattleAtmosphere (ember_count=44).")
 
 
 def log_missing_asset_inventory():
@@ -1580,6 +1868,7 @@ def build_hulao_grand_pass_level(assets, bps):
     hulao_main_gate = build_zone5_northern_fortress_wall_and_keep(actor_sub, assets, bps)
     dong_zhuo_camp_spawner = build_zone6_rear_dong_zhuo_camp(actor_sub, assets, bps)
     build_natural_battlefield_scatter(actor_sub, assets)
+    build_epic_siege_atmosphere_props(actor_sub, assets)
 
     build_lighting_navmesh_and_wiring(
         actor_sub,

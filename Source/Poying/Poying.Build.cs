@@ -21,7 +21,9 @@ public class Poying : ModuleRules
             "NavigationSystem",
             "GameplayTags",
             "PhysicsCore",
-            "ProceduralMeshComponent"
+            "ProceduralMeshComponent",
+            "RenderCore",
+            "RHI"
         });
     }
 }

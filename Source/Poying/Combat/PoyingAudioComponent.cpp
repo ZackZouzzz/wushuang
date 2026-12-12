@@ -7,6 +7,7 @@
 #include "Platform/PoyingPlatformSubsystem.h"
 #include "Platform/PoyingSaveGame.h"
 #include "Sound/SoundBase.h"
+#include "TimerManager.h"
 
 UPoyingAudioComponent::UPoyingAudioComponent()
 {
@@ -38,6 +39,11 @@ void UPoyingAudioComponent::BeginPlay()
 
 void UPoyingAudioComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(DelayedImpactEchoHandle);
+    }
+
     if (CombatComp.IsValid())
     {
         CombatComp->OnSwingStarted.RemoveDynamic(this, &UPoyingAudioComponent::HandleSwingStarted);
@@ -68,7 +74,7 @@ void UPoyingAudioComponent::HandleSwingStarted(EPoyingMoveType MoveType)
         MoveType != EPoyingMoveType::Dodge &&
         MoveType != EPoyingMoveType::Guard)
     {
-        PlayCombatSound(BladeSwingSound.Get(), SoundLoc);
+        PlayCombatSound(BladeSwingSound.Get(), SoundLoc, FMath::FRandRange(0.92f, 1.08f));
     }
 }
 
@@ -80,10 +86,11 @@ void UPoyingAudioComponent::HandleHitConfirmed(AActor* Target, int32 Damage, boo
 
     if (bBlocked)
     {
-        PlayCombatSound(ShieldClangSound.Get(), SoundLoc);
+        PlayCombatSound(ShieldClangSound.Get(), SoundLoc, FMath::FRandRange(0.93f, 1.07f));
         return;
     }
 
+    const bool bIsHighDamageHeavyHit = (Damage >= 30);
     bool bIsHeavyHit = (Damage >= 2);
     if (CombatComp.IsValid())
     {
@@ -102,9 +109,45 @@ void UPoyingAudioComponent::HandleHitConfirmed(AActor* Target, int32 Damage, boo
         ? (HeavyHitSound ? HeavyHitSound.Get() : LightHitSound.Get())
         : LightHitSound.Get();
 
+    if (bIsHighDamageHeavyHit)
+    {
+        PlayCombatSound(ChosenSound, SoundLoc, FMath::FRandRange(0.86f, 0.96f));
+
+        if (UWorld* World = GetWorld())
+        {
+            TWeakObjectPtr<UPoyingAudioComponent> WeakThis(this);
+            const FVector EchoLocation = SoundLoc;
+            World->GetTimerManager().SetTimer(
+                DelayedImpactEchoHandle,
+                FTimerDelegate::CreateLambda([WeakThis, EchoLocation]()
+                {
+                    if (!WeakThis.IsValid())
+                    {
+                        return;
+                    }
+
+                    UPoyingAudioComponent* AudioComp = WeakThis.Get();
+                    USoundBase* TransientSound = AudioComp->ParryRingSound
+                        ? AudioComp->ParryRingSound.Get()
+                        : AudioComp->ShieldClangSound.Get();
+                    if (TransientSound)
+                    {
+                        AudioComp->PlayCombatSound(
+                            TransientSound,
+                            EchoLocation,
+                            FMath::FRandRange(1.16f, 1.28f),
+                            0.32f);
+                    }
+                }),
+                0.016f,
+                false);
+        }
+        return;
+    }
+
     const int32 ComboCount = CombatComp.IsValid() ? CombatComp->GetComboCount() : 0;
-    const float ComboPitchBoost = FMath::Clamp(static_cast<float>(ComboCount) * 0.008f, 0.f, 0.24f);
-    const float HitPitch = FMath::Clamp(0.98f + ComboPitchBoost + FMath::RandRange(-0.03f, 0.03f), 0.95f, 1.27f);
+    const float ComboPitchLift = 0.004f * static_cast<float>(FMath::Min(ComboCount, 20));
+    const float HitPitch = FMath::FRandRange(0.93f, 1.07f) + ComboPitchLift;
     PlayCombatSound(ChosenSound, SoundLoc, HitPitch);
 }
 

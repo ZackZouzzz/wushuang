@@ -1,11 +1,15 @@
 #include "AI/PoyingCrowdSubsystem.h"
 #include "Characters/PoyingEnemyCharacter.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Engine/World.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Controller.h"
 
 void UPoyingCrowdSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
+    LastBudgetUpdateTime = -1.0;
     SetDifficultyTier(EPoyingDifficultyTier::Normal);
 }
 
@@ -13,6 +17,7 @@ void UPoyingCrowdSubsystem::Deinitialize()
 {
     RegisteredEnemies.Reset();
     ActiveTokenHolders.Reset();
+    LastBudgetUpdateTime = -1.0;
     Super::Deinitialize();
 }
 
@@ -147,10 +152,23 @@ FVector UPoyingCrowdSubsystem::ComputeOrbitMoveTarget(const APoyingEnemyCharacte
 
 void UPoyingCrowdSubsystem::UpdateCrowdPerformanceBudgets(const FVector& HeroLocation)
 {
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return;
+    }
+
+    const double Now = World->GetTimeSeconds();
+    if (LastBudgetUpdateTime >= 0.0 && Now >= LastBudgetUpdateTime && (Now - LastBudgetUpdateTime) < 0.20)
+    {
+        return;
+    }
+    LastBudgetUpdateTime = Now;
+
     // 4-tier 800m grand battlefield crowd budgeting (600m x 800m Hulao Pass, 200-500 soldiers)
-    constexpr double Tier0RadiusSq = 2500.0 * 2500.0;   // 0..25m
-    constexpr double Tier1RadiusSq = 7000.0 * 7000.0;   // 25..70m
-    constexpr double Tier2RadiusSq = 16000.0 * 16000.0; // 70..160m (160m+ = Tier 3 ultra-dormant)
+    constexpr double Tier0RadiusSq = 2800.0 * 2800.0;   // 0..28m
+    constexpr double Tier1RadiusSq = 6500.0 * 6500.0;   // 28..65m
+    constexpr double Tier2RadiusSq = 13000.0 * 13000.0; // 65..130m (130m+ = Tier 3 ultra-dormant)
 
     for (const TWeakObjectPtr<APoyingEnemyCharacter>& Ptr : RegisteredEnemies)
     {
@@ -162,68 +180,113 @@ void UPoyingCrowdSubsystem::UpdateCrowdPerformanceBudgets(const FVector& HeroLoc
 
         AController* AIController = Enemy->GetController();
         USkeletalMeshComponent* SkelMesh = Enemy->GetMesh();
+        UCharacterMovementComponent* MoveComp = Enemy->GetCharacterMovement();
+        UCapsuleComponent* Capsule = Enemy->GetCapsuleComponent();
 
         const double DistSq = FVector::DistSquared2D(HeroLocation, Enemy->GetActorLocation());
         const bool bIsBoss = (Enemy->GetEnemyKind() == EPoyingEnemyKind::General || Enemy->GetEnemyKind() == EPoyingEnemyKind::Captain);
 
         if (bIsBoss || DistSq <= Tier0RadiusSq)
         {
-            // Tier 0 (0..25m): Full tick (0.0f), dynamic shadows ON, full skeletal animation
+            // Tier 0 (0..28m or Boss/Captain): Full tick (0.0f), dynamic shadows ON, full skeletal animation & physics
             if (AIController)
             {
                 AIController->SetActorTickInterval(0.0f);
             }
             Enemy->SetActorTickInterval(0.0f);
+            if (MoveComp)
+            {
+                MoveComp->SetComponentTickEnabled(true);
+                MoveComp->SetComponentTickInterval(0.0f);
+                MoveComp->bEnablePhysicsInteraction = true;
+            }
             if (SkelMesh)
             {
                 SkelMesh->SetComponentTickInterval(0.0f);
+                SkelMesh->bPauseAnims = false;
                 SkelMesh->SetCastShadow(true);
                 SkelMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+            }
+            if (Capsule)
+            {
+                Capsule->SetGenerateOverlapEvents(true);
             }
         }
         else if (DistSq <= Tier1RadiusSq)
         {
-            // Tier 1 (25..70m): Throttled AI/actor tick (0.05f = 20Hz), cast dynamic shadows OFF
+            // Tier 1 (28..65m): Throttled AI/actor/move/mesh tick (0.06f = ~16Hz), cast dynamic shadows OFF
             if (AIController)
             {
-                AIController->SetActorTickInterval(0.05f);
+                AIController->SetActorTickInterval(0.06f);
             }
-            Enemy->SetActorTickInterval(0.05f);
+            Enemy->SetActorTickInterval(0.06f);
+            if (MoveComp)
+            {
+                MoveComp->SetComponentTickEnabled(true);
+                MoveComp->SetComponentTickInterval(0.06f);
+                MoveComp->bEnablePhysicsInteraction = false;
+            }
             if (SkelMesh)
             {
-                SkelMesh->SetComponentTickInterval(0.05f);
+                SkelMesh->SetComponentTickInterval(0.06f);
+                SkelMesh->bPauseAnims = false;
                 SkelMesh->SetCastShadow(false);
                 SkelMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPose;
+            }
+            if (Capsule)
+            {
+                Capsule->SetGenerateOverlapEvents(true);
             }
         }
         else if (DistSq <= Tier2RadiusSq)
         {
-            // Tier 2 (70..160m): Low-frequency AI/actor tick (0.16f = ~6Hz), OnlyTickPoseWhenRendered, shadows OFF
+            // Tier 2 (65..130m): Low-frequency AI/actor/move/mesh tick (0.16f = ~6Hz), OnlyTickPoseWhenRendered, overlaps OFF
             if (AIController)
             {
                 AIController->SetActorTickInterval(0.16f);
             }
             Enemy->SetActorTickInterval(0.16f);
+            if (MoveComp)
+            {
+                MoveComp->SetComponentTickEnabled(true);
+                MoveComp->SetComponentTickInterval(0.16f);
+                MoveComp->bEnablePhysicsInteraction = false;
+            }
             if (SkelMesh)
             {
                 SkelMesh->SetComponentTickInterval(0.16f);
+                SkelMesh->bPauseAnims = false;
                 SkelMesh->SetCastShadow(false);
                 SkelMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+            }
+            if (Capsule)
+            {
+                Capsule->SetGenerateOverlapEvents(false);
             }
         }
         else
         {
-            // Tier 3 (160m+): Ultra-dormant distant tick (0.50f = 2Hz), shadows OFF, instant wake-up within 160m
+            // Tier 3 (130m+): Ultra-dormant distant tick (0.40f = 2.5Hz), movement disabled, anims paused, instant wake-up within 130m
             if (AIController)
             {
-                AIController->SetActorTickInterval(0.50f);
+                AIController->SetActorTickInterval(0.40f);
             }
-            Enemy->SetActorTickInterval(0.50f);
+            Enemy->SetActorTickInterval(0.40f);
+            if (MoveComp)
+            {
+                MoveComp->SetComponentTickEnabled(false);
+                MoveComp->bEnablePhysicsInteraction = false;
+            }
             if (SkelMesh)
             {
-                SkelMesh->SetComponentTickInterval(0.50f);
+                SkelMesh->SetComponentTickInterval(0.40f);
+                SkelMesh->bPauseAnims = true;
                 SkelMesh->SetCastShadow(false);
                 SkelMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+            }
+            if (Capsule)
+            {
+                Capsule->SetGenerateOverlapEvents(false);
             }
         }
     }

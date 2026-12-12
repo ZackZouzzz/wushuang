@@ -32,6 +32,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Poying|Spawner")
     void QueueAllyWaveSpawn(int32 AllyCount);
 
+    UFUNCTION(BlueprintCallable, Category = "Poying|Spawner")
+    void CancelPendingSpawns();
+
     UFUNCTION(BlueprintPure, Category = "Poying|Spawner")
     int32 GetPendingSpawnCount() const { return FMath::Max(0, PendingQueue.Num() - QueueHeadIndex); }
 

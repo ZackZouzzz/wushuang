@@ -5,6 +5,7 @@
 #include "PoyingCampGate.generated.h"
 
 class UBoxComponent;
+class UNavigationInvokerComponent;
 class UStaticMeshComponent;
 
 UCLASS()
@@ -37,6 +38,9 @@ protected:
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Gate")
     TObjectPtr<UStaticMeshComponent> RightDoorMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Poying|Gate")
+    TObjectPtr<UNavigationInvokerComponent> GateNavInvoker;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poying|Gate")
     float OpenAngleDeg = 95.f;

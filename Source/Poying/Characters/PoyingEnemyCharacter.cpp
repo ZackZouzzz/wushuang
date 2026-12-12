@@ -6,6 +6,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Core/PoyingHitFeelConfig.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -14,6 +15,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "TimerManager.h"
 #include "World/PoyingBattlePickup.h"
 #include "World/PoyingDestructibleProp.h"
 #include "World/PoyingPoolSubsystem.h"
@@ -106,6 +108,8 @@ void APoyingEnemyCharacter::BeginPlay()
 
     if (USkeletalMeshComponent* SkelMesh = GetMesh())
     {
+        CachedBaseMeshRelLoc = SkelMesh->GetRelativeLocation();
+        CachedBaseMeshRelRot = SkelMesh->GetRelativeRotation();
         if (SkelMesh->GetSkeletalMeshAsset() != nullptr && (IdleAnim != nullptr || WalkAnim != nullptr || RunAnim != nullptr))
         {
             SkelMesh->SetAnimationMode(EAnimationMode::AnimationSingleNode);
@@ -408,6 +412,11 @@ void APoyingEnemyCharacter::ApplyRoleVisuals()
 
 void APoyingEnemyCharacter::Tick(float DeltaSeconds)
 {
+    if (bDormantInPool)
+    {
+        return;
+    }
+
     Super::Tick(DeltaSeconds);
 
     if (GuardBrokenRemaining > 0.f)
@@ -448,29 +457,96 @@ void APoyingEnemyCharacter::Tick(float DeltaSeconds)
         }
     }
 
-    // Visual knockdown pitch tilt (-75 deg while knocked down, smoothly recover to 0 deg)
+    // Selective Enemy HitStop micro-shake & delayed tangential launch
+    if (EnemyHitStopRemaining > 0.f)
+    {
+        EnemyMicroShakeElapsed += DeltaSeconds;
+        EnemyHitStopRemaining = FMath::Max(0.f, EnemyHitStopRemaining - DeltaSeconds);
+        if (USkeletalMeshComponent* SkelMesh = GetMesh())
+        {
+            if (EnemyHitStopRemaining > 0.f)
+            {
+                const float ShakeOffset = PoyingEvaluateMicroShakeOffset(
+                    EnemyMicroShakeElapsed,
+                    EnemyHitStopRemaining,
+                    EnemyMicroShakeAmpCm,
+                    62.f);
+                FVector LocalShakeDir = GetActorTransform().InverseTransformVectorNoScale(EnemyMicroShakeDir).GetSafeNormal();
+                if (LocalShakeDir.IsNearlyZero())
+                {
+                    LocalShakeDir = FVector::RightVector;
+                }
+                SkelMesh->SetRelativeLocation(CachedBaseMeshRelLoc + LocalShakeDir * ShakeOffset);
+                SkelMesh->GlobalAnimRateScale = 0.02f;
+            }
+            else
+            {
+                SkelMesh->SetRelativeLocation(CachedBaseMeshRelLoc);
+                SkelMesh->GlobalAnimRateScale = 1.0f;
+            }
+        }
+
+        if (EnemyHitStopRemaining <= 0.f && bHasPendingDelayedLaunch)
+        {
+            const FVector LaunchVel = PendingLaunchVelocity;
+            bHasPendingDelayedLaunch = false;
+            PendingLaunchVelocity = FVector::ZeroVector;
+            if (!LaunchVel.IsNearlyZero())
+            {
+                LaunchCharacter(LaunchVel, true, true);
+                if (IsAlive() && LaunchVel.Z >= 340.f)
+                {
+                    if (UCharacterMovementComponent* EnemyMoveComp = GetCharacterMovement())
+                    {
+                        AirJuggleFloatTimer = FMath::Max(AirJuggleFloatTimer, 0.85f);
+                        EnemyMoveComp->GravityScale = 0.42f;
+                    }
+                }
+            }
+        }
+    }
+
+    // Visual knockdown pitch tilt (-75 deg while knocked down, smoothly recover to 0 deg) + directional hit torso snap
     {
         const float TargetPitch = (KnockdownRemaining > 0.f) ? -75.f : 0.f;
         const float InterpSpeed = (KnockdownRemaining > 0.f) ? 14.f : 8.f;
-        if (BodyVisualMesh)
+        const bool bKnockdownPitchChanged = !FMath::IsNearlyEqual(CurrentKnockdownPitchDeg, TargetPitch, 0.1f);
+        if (bKnockdownPitchChanged)
         {
-            FRotator BodyRot = BodyVisualMesh->GetRelativeRotation();
-            if (!FMath::IsNearlyEqual(BodyRot.Pitch, TargetPitch, 0.1f))
+            CurrentKnockdownPitchDeg = FMath::FInterpTo(CurrentKnockdownPitchDeg, TargetPitch, DeltaSeconds, InterpSpeed);
+            if (FMath::IsNearlyEqual(CurrentKnockdownPitchDeg, TargetPitch, 0.1f))
             {
-                BodyRot.Pitch = FMath::FInterpTo(BodyRot.Pitch, TargetPitch, DeltaSeconds, InterpSpeed);
-                BodyVisualMesh->SetRelativeRotation(BodyRot);
+                CurrentKnockdownPitchDeg = TargetPitch;
             }
         }
-        if (USkeletalMeshComponent* SkelMesh = GetMesh())
+
+        if (BodyVisualMesh && bKnockdownPitchChanged)
         {
+            FRotator BodyRot = BodyVisualMesh->GetRelativeRotation();
+            BodyRot.Pitch = CurrentKnockdownPitchDeg;
+            BodyVisualMesh->SetRelativeRotation(BodyRot);
+        }
+
+        bool bTorsoLeanChanged = false;
+        if (bHasActiveHitTorsoLean)
+        {
+            HitTorsoLeanOffset = FMath::RInterpTo(HitTorsoLeanOffset, FRotator::ZeroRotator, DeltaSeconds, 14.f);
+            if (HitTorsoLeanOffset.IsNearlyZero(0.15f))
+            {
+                HitTorsoLeanOffset = FRotator::ZeroRotator;
+                bHasActiveHitTorsoLean = false;
+            }
+            bTorsoLeanChanged = true;
+        }
+
+        if ((bKnockdownPitchChanged || bTorsoLeanChanged) && GetMesh() != nullptr)
+        {
+            USkeletalMeshComponent* SkelMesh = GetMesh();
             if (SkelMesh->GetSkeletalMeshAsset() != nullptr)
             {
-                FRotator MeshRot = SkelMesh->GetRelativeRotation();
-                if (!FMath::IsNearlyEqual(MeshRot.Pitch, TargetPitch, 0.1f))
-                {
-                    MeshRot.Pitch = FMath::FInterpTo(MeshRot.Pitch, TargetPitch, DeltaSeconds, InterpSpeed);
-                    SkelMesh->SetRelativeRotation(MeshRot);
-                }
+                FRotator TargetMeshRot = CachedBaseMeshRelRot + HitTorsoLeanOffset;
+                TargetMeshRot.Pitch += CurrentKnockdownPitchDeg;
+                SkelMesh->SetRelativeRotation(TargetMeshRot);
             }
         }
     }
@@ -1044,6 +1120,35 @@ FPoyingHitResult APoyingEnemyCharacter::ReceiveBladeHit(const FPoyingHitRequest&
         DrawDebugString(World, GetActorLocation() + FVector(0.f, 0.f, 120.f), PopupText, nullptr, PopupColor, 0.75f, true, 1.5f);
     }
 
+    if (Request.HitStopSec > 0.f)
+    {
+        EnemyHitStopRemaining = FMath::Max(EnemyHitStopRemaining, Request.HitStopSec);
+        EnemyMicroShakeElapsed = 0.f;
+        EnemyMicroShakeAmpCm = FMath::Max(0.f, Request.MicroShakeCm);
+        EnemyMicroShakeDir = !Request.SlashTangentDir.IsNearlyZero()
+            ? Request.SlashTangentDir.GetSafeNormal()
+            : GetActorRightVector();
+
+        if (USkeletalMeshComponent* SkelMesh = GetMesh())
+        {
+            SkelMesh->GlobalAnimRateScale = 0.02f;
+
+            const FVector LocalSlashDir = GetActorTransform().InverseTransformVectorNoScale(EnemyMicroShakeDir).GetSafeNormal();
+            const float SnapDeg = FMath::Clamp(Request.TorsoSnapDeg, 0.f, 45.f);
+            HitTorsoLeanOffset = FRotator(
+                -LocalSlashDir.X * SnapDeg * 0.75f,
+                0.f,
+                LocalSlashDir.Y * SnapDeg);
+            bHasActiveHitTorsoLean = !HitTorsoLeanOffset.IsNearlyZero(0.05f);
+            if (bHasActiveHitTorsoLean && SkelMesh->GetSkeletalMeshAsset() != nullptr)
+            {
+                FRotator SnapRot = CachedBaseMeshRelRot + HitTorsoLeanOffset;
+                SnapRot.Pitch += CurrentKnockdownPitchDeg;
+                SkelMesh->SetRelativeRotation(SnapRot);
+            }
+        }
+    }
+
     if (!bPoiseActive)
     {
         StunRemaining = FMath::Max(StunRemaining, Request.bHeavyImpact ? 0.72f : 0.42f);
@@ -1059,7 +1164,17 @@ FPoyingHitResult APoyingEnemyCharacter::ReceiveBladeHit(const FPoyingHitRequest&
         LaunchVel.Z = Request.LaunchVerticalSpeedCm * KnockbackResistance;
         if (!LaunchVel.IsNearlyZero())
         {
-            LaunchCharacter(LaunchVel, true, LaunchVel.Z > 1.f);
+            if (Request.bDelayLaunch && EnemyHitStopRemaining > 0.f)
+            {
+                PendingLaunchVelocity = LaunchVel;
+                bHasPendingDelayedLaunch = true;
+            }
+            else
+            {
+                bHasPendingDelayedLaunch = false;
+                PendingLaunchVelocity = FVector::ZeroVector;
+                LaunchCharacter(LaunchVel, true, LaunchVel.Z > 1.f);
+            }
         }
 
         if (UCharacterMovementComponent* EnemyMoveComp = GetCharacterMovement())
@@ -1091,17 +1206,7 @@ FPoyingHitResult APoyingEnemyCharacter::ReceiveBladeHit(const FPoyingHitRequest&
 
     if (Result.bKilled)
     {
-        AirJuggleFloatTimer = 0.f;
-        if (UCharacterMovementComponent* EnemyMoveComp = GetCharacterMovement())
-        {
-            EnemyMoveComp->GravityScale = 1.0f;
-        }
-        if (UCapsuleComponent* Capsule = GetCapsuleComponent())
-        {
-            Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-        }
-        TrySpawnDeathLoot(this);
-        OnEnemyDefeated.Broadcast(this);
+        HandleEnemyDeath();
     }
 
     return Result;
@@ -1249,17 +1354,7 @@ void APoyingEnemyCharacter::ReceiveExecutionFinisher(AActor* Attacker, int32 Exe
 
     if (bKilled)
     {
-        AirJuggleFloatTimer = 0.f;
-        if (UCharacterMovementComponent* EnemyMoveComp = GetCharacterMovement())
-        {
-            EnemyMoveComp->GravityScale = 1.0f;
-        }
-        if (UCapsuleComponent* Capsule = GetCapsuleComponent())
-        {
-            Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-        }
-        TrySpawnDeathLoot(this);
-        OnEnemyDefeated.Broadcast(this);
+        HandleEnemyDeath();
     }
 }
 
@@ -1354,4 +1449,248 @@ void APoyingEnemyCharacter::UpdateEnemyAnimation()
         }
         SkelMesh->SetPlayRate(TargetPlayRate);
     }
+}
+
+void APoyingEnemyCharacter::ActivateFromPool(const FVector& Location, const FRotator& Rotation)
+{
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(PoolReturnTimerHandle);
+    }
+
+    SetLifeSpan(0.f);
+    bDormantInPool = false;
+
+    CurrentHP = MaxHP;
+    CurrentPoise = MaxPoise;
+    GuardBrokenRemaining = 0.f;
+    VulnerableRemaining = 0.f;
+    StunRemaining = 0.f;
+    KnockdownRemaining = 0.f;
+    bIsRouting = false;
+    bAttackTelegraphActive = false;
+    FallbackTelegraphRemaining = 0.f;
+    bBossChargingWindup = false;
+    BossChargeWindupRemaining = 0.f;
+    BossChargeActiveRemaining = 0.f;
+    bBossChargeHitHero = false;
+    bBossJumpSlamActive = false;
+    BossJumpSlamWindupTimer = 0.f;
+    BossJumpSlamCooldownRemaining = 0.f;
+    bBossNextPhase2SpecialIsJumpSlam = true;
+    TimeSinceLastHit = 0.f;
+    AirJuggleFloatTimer = 0.f;
+    bChainKnockedThisFlight = false;
+    CustomTimeDilation = 1.f;
+    ActiveEnemyAnim.Reset();
+    EnemyHitStopRemaining = 0.f;
+    EnemyMicroShakeElapsed = 0.f;
+    EnemyMicroShakeAmpCm = 0.f;
+    EnemyMicroShakeDir = FVector::RightVector;
+    bHasPendingDelayedLaunch = false;
+    PendingLaunchVelocity = FVector::ZeroVector;
+    HitTorsoLeanOffset = FRotator::ZeroRotator;
+    bHasActiveHitTorsoLean = false;
+    CurrentKnockdownPitchDeg = 0.f;
+
+    if (BodyVisualMesh)
+    {
+        FRotator BodyRot = BodyVisualMesh->GetRelativeRotation();
+        BodyRot.Pitch = 0.f;
+        BodyVisualMesh->SetRelativeRotation(BodyRot);
+    }
+    if (USkeletalMeshComponent* SkelMesh = GetMesh())
+    {
+        SkelMesh->GlobalAnimRateScale = 1.0f;
+        SkelMesh->SetRelativeLocation(CachedBaseMeshRelLoc);
+        SkelMesh->SetRelativeRotation(CachedBaseMeshRelRot);
+        if (UAnimInstance* AnimInst = SkelMesh->GetAnimInstance())
+        {
+            AnimInst->Montage_Stop(0.f);
+        }
+    }
+
+    SetActorHiddenInGame(false);
+    SetActorEnableCollision(true);
+    if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+    {
+        Capsule->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+    }
+    SetActorTickEnabled(true);
+
+    if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+    {
+        MoveComp->StopMovementImmediately();
+        MoveComp->GravityScale = 1.f;
+        MoveComp->SetMovementMode(MOVE_Walking);
+
+        if (EnemyData)
+        {
+            float BaseSpeed = EnemyData->MoveSpeedCm;
+            const EPoyingEnemyKind Kind = EnemyData->EnemyKind;
+            if ((Kind == EPoyingEnemyKind::Infantry || Kind == EPoyingEnemyKind::Shield || Kind == EPoyingEnemyKind::Archer) && BaseSpeed > 310.f)
+            {
+                BaseSpeed = (Kind == EPoyingEnemyKind::Shield) ? 240.f : ((Kind == EPoyingEnemyKind::Archer) ? 250.f : 260.f);
+            }
+            MoveComp->MaxWalkSpeed = BaseSpeed;
+        }
+        else
+        {
+            MoveComp->MaxWalkSpeed = 255.f;
+        }
+    }
+
+    SetActorLocationAndRotation(Location, Rotation, false, nullptr, ETeleportType::TeleportPhysics);
+
+    if (!GetController())
+    {
+        SpawnDefaultController();
+    }
+
+    if (UWorld* World = GetWorld())
+    {
+        if (UPoyingCrowdSubsystem* Crowd = World->GetSubsystem<UPoyingCrowdSubsystem>())
+        {
+            Crowd->RegisterEnemy(this);
+        }
+    }
+
+    UpdateEnemyAnimation();
+}
+
+void APoyingEnemyCharacter::DeactivateToPool()
+{
+    if (bDormantInPool)
+    {
+        return;
+    }
+
+    bDormantInPool = true;
+    SetLifeSpan(0.f);
+
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(PoolReturnTimerHandle);
+        if (UPoyingCrowdSubsystem* Crowd = World->GetSubsystem<UPoyingCrowdSubsystem>())
+        {
+            Crowd->ReleaseAttackToken(this);
+            Crowd->UnregisterEnemy(this);
+        }
+    }
+
+    OnEnemyDefeated.Clear();
+
+    bAttackTelegraphActive = false;
+    FallbackTelegraphRemaining = 0.f;
+    bBossChargingWindup = false;
+    BossChargeWindupRemaining = 0.f;
+    BossChargeActiveRemaining = 0.f;
+    bBossJumpSlamActive = false;
+    BossJumpSlamWindupTimer = 0.f;
+    AirJuggleFloatTimer = 0.f;
+    bIsRouting = false;
+    CustomTimeDilation = 1.f;
+    EnemyHitStopRemaining = 0.f;
+    EnemyMicroShakeElapsed = 0.f;
+    EnemyMicroShakeAmpCm = 0.f;
+    EnemyMicroShakeDir = FVector::RightVector;
+    bHasPendingDelayedLaunch = false;
+    PendingLaunchVelocity = FVector::ZeroVector;
+    HitTorsoLeanOffset = FRotator::ZeroRotator;
+    bHasActiveHitTorsoLean = false;
+    CurrentKnockdownPitchDeg = 0.f;
+
+    if (USkeletalMeshComponent* SkelMesh = GetMesh())
+    {
+        SkelMesh->GlobalAnimRateScale = 1.0f;
+        SkelMesh->SetRelativeLocation(CachedBaseMeshRelLoc);
+        SkelMesh->SetRelativeRotation(CachedBaseMeshRelRot);
+        if (UAnimInstance* AnimInst = SkelMesh->GetAnimInstance())
+        {
+            AnimInst->Montage_Stop(0.f);
+        }
+    }
+
+    if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+    {
+        MoveComp->StopMovementImmediately();
+        MoveComp->DisableMovement();
+        MoveComp->GravityScale = 1.f;
+    }
+
+    SetActorHiddenInGame(true);
+    SetActorEnableCollision(false);
+    if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+    {
+        Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    }
+    SetActorTickEnabled(false);
+    SetActorLocation(FVector(0.f, 0.f, -50000.f), false, nullptr, ETeleportType::TeleportPhysics);
+}
+
+void APoyingEnemyCharacter::HandleEnemyDeath()
+{
+    AirJuggleFloatTimer = 0.f;
+    bAttackTelegraphActive = false;
+    FallbackTelegraphRemaining = 0.f;
+    bBossChargingWindup = false;
+    BossChargeWindupRemaining = 0.f;
+    BossChargeActiveRemaining = 0.f;
+    bBossJumpSlamActive = false;
+    BossJumpSlamWindupTimer = 0.f;
+
+    if (UCharacterMovementComponent* EnemyMoveComp = GetCharacterMovement())
+    {
+        EnemyMoveComp->GravityScale = 1.0f;
+    }
+    if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+    {
+        Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    }
+
+    if (UWorld* World = GetWorld())
+    {
+        if (UPoyingCrowdSubsystem* Crowd = World->GetSubsystem<UPoyingCrowdSubsystem>())
+        {
+            Crowd->ReleaseAttackToken(this);
+        }
+    }
+
+    TrySpawnDeathLoot(this);
+    OnEnemyDefeated.Broadcast(this);
+
+    if (bManagedByPool)
+    {
+        // Clear LifeSpan (in case an OnEnemyDefeated listener set one) so UE never destroys a pooled actor.
+        SetLifeSpan(0.f);
+        if (UWorld* World = GetWorld())
+        {
+            World->GetTimerManager().ClearTimer(PoolReturnTimerHandle);
+            World->GetTimerManager().SetTimer(
+                PoolReturnTimerHandle,
+                this,
+                &APoyingEnemyCharacter::HandlePoolReturnTimerExpired,
+                2.2f,
+                false);
+        }
+    }
+}
+
+void APoyingEnemyCharacter::HandlePoolReturnTimerExpired()
+{
+    if (!bManagedByPool || bDormantInPool)
+    {
+        return;
+    }
+
+    if (UWorld* World = GetWorld())
+    {
+        if (UPoyingPoolSubsystem* Pool = World->GetSubsystem<UPoyingPoolSubsystem>())
+        {
+            Pool->ReturnPooledEnemy(this);
+            return;
+        }
+    }
+
+    DeactivateToPool();
 }
