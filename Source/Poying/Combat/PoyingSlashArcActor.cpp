@@ -1090,7 +1090,9 @@ void APoyingSlashArcActor::BuildDragonSpiralMesh(float RadiusCm)
     constexpr float EndZCm = 310.f;
 
     const float BaseRadius = FMath::Max(RadiusCm, 60.f);
-    const float MaxRibbonWidth = FMath::Clamp(BaseRadius * 0.34f, 28.f, 64.f);
+    const float MaxRibbonWidth = ActiveOverrides.bOverrideEnabled && ActiveOverrides.WidthOverrideCm > KINDA_SMALL_NUMBER
+        ? FMath::Clamp(ActiveOverrides.WidthOverrideCm, 5.f, 64.f)
+        : FMath::Clamp(BaseRadius * 0.34f, 28.f, 64.f);
 
     TArray<FVector> Vertices;
     TArray<int32> Triangles;

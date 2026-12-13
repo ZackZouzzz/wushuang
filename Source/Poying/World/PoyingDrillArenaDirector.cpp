@@ -7,16 +7,25 @@
 #include "Kismet/GameplayStatics.h"
 #include "World/PoyingDestructibleProp.h"
 #include "World/PoyingPoolSubsystem.h"
+#include "World/PoyingImpactField.h"
+#include "EngineUtils.h"
+#include "Materials/MaterialInterface.h"
+#include "UObject/ConstructorHelpers.h"
 
 APoyingDrillArenaDirector::APoyingDrillArenaDirector()
 {
     PrimaryActorTick.bCanEverTick = true;
     PrimaryActorTick.TickInterval = 0.2f;
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> Floor(TEXT("/Game/Poying/VFX/Materials/M_Court_Slate"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> Walls(TEXT("/Game/Poying/VFX/Materials/M_Court_Masonry"));
+    Slate = Floor.Object;
+    Masonry = Walls.Object;
 }
 
 void APoyingDrillArenaDirector::BeginPlay()
 {
     Super::BeginPlay();
+    DressCourtyard();
     ResetArena();
 }
 
@@ -59,6 +68,10 @@ void APoyingDrillArenaDirector::ToggleDrillPreset()
 
 void APoyingDrillArenaDirector::ClearSpawnedActors()
 {
+    for (TActorIterator<APoyingImpactField> It(GetWorld()); It; ++It)
+    {
+        It->Destroy();
+    }
     for (const TWeakObjectPtr<AActor>& Ptr : SpawnedActors)
     {
         if (AActor* Actor = Ptr.Get())

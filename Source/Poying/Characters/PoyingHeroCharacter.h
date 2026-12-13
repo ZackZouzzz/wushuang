@@ -41,6 +41,7 @@ public:
     APoyingHeroCharacter();
 
     virtual void Tick(float DeltaSeconds) override;
+    virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
     virtual void Landed(const FHitResult& Hit) override;
     virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 
@@ -242,6 +243,21 @@ protected:
     TObjectPtr<UAnimSequence> HeavyAttackAnim;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TMap<EPoyingMoveType, TObjectPtr<UAnimSequence>> GuandaoMoves;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> GuandaoWalk;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> GuandaoRun;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TObjectPtr<UAnimSequence> GuandaoJump;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
+    TArray<TObjectPtr<UAnimSequence>> GuandaoAirCombo;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
     TObjectPtr<UAnimSequence> GuardBreakAnim;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Poying|Animations")
@@ -350,6 +366,12 @@ protected:
     EPoyingWeaponStyle WeaponStyle = EPoyingWeaponStyle::Guandao;
 
 private:
+    UAnimSequence* SelectGuandaoPose(EPoyingMoveType Move, bool bFalling, float Speed, float& Phase, float& Rate) const;
+    bool bUseGuandaoGrip = false;
+    void UpdateGuandaoGrip();
+    void RestoreGuandaoGrip();
+    TOptional<FTransform> PreGuandaoWeaponTransform;
+
     TWeakObjectPtr<AActor> HardLockTarget;
     TWeakObjectPtr<UPoyingPauseSettingsWidget> ActivePauseWidget;
     TWeakObjectPtr<UPoyingVfxDebugWidget> ActiveVfxDebugWidget;
@@ -399,6 +421,9 @@ private:
     float ExecutionAnimRemaining = 0.f;
     float BaseHeroCameraFov = 75.f;
     float ExecutionFovOffset = 0.f;
+    void UpdateGuandaoFraming(float DeltaSeconds);
+    FRotator GuandaoFraming = FRotator::ZeroRotator;
+    float GuandaoFovOffset = 0.f;
 
     float HeroHitStopRemaining = 0.f;
     float BaseCameraFov = 75.f;

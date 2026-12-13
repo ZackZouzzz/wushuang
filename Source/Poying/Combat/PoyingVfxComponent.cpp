@@ -1,7 +1,12 @@
 #include "Combat/PoyingVfxComponent.h"
+#include "Combat/PoyingGuandaoFx.h"
+#include "UObject/ConstructorHelpers.h"
 #include "Characters/PoyingCharacterBase.h"
 #include "Combat/PoyingSlashArcActor.h"
+#include "Core/PoyingMoveRules.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Components/PostProcessComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -64,7 +69,14 @@ namespace
 
 UPoyingVfxComponent::UPoyingVfxComponent()
 {
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> BrushAsset(
+        TEXT("/Game/Poying/VFX/Materials/M_Guandao_Brush.M_Guandao_Brush"));
+    GuandaoBrushMaterial = BrushAsset.Object;
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> CindersAsset(
+        TEXT("/Game/Poying/VFX/Materials/M_Guandao_Cinders.M_Guandao_Cinders"));
+    GuandaoCindersMaterial = CindersAsset.Object;
     PrimaryComponentTick.bCanEverTick = true;
+    PrimaryComponentTick.TickGroup = TG_PostUpdateWork;
     PrimaryComponentTick.bStartWithTickEnabled = false;
 }
 
@@ -83,6 +95,8 @@ void UPoyingVfxComponent::BeginPlay()
         {
             CombatComp->OnHitConfirmed.AddDynamic(this, &UPoyingVfxComponent::HandleHitConfirmed);
             CombatComp->OnCalloutTriggered.AddDynamic(this, &UPoyingVfxComponent::HandleCalloutTriggered);
+            CombatComp->OnGuandaoWindup.AddUObject(this, &UPoyingVfxComponent::HandleGuandaoWindup);
+            CombatComp->OnGuandaoMusouBeat.AddUObject(this, &UPoyingVfxComponent::HandleGuandaoMusouBeat);
             CombatComp->OnSwingStarted.AddDynamic(this, &UPoyingVfxComponent::HandleSwingStarted);
             CombatComp->OnBladePulseWindowChanged.AddDynamic(this, &UPoyingVfxComponent::HandleBladePulseWindowChanged);
         }
@@ -97,10 +111,16 @@ void UPoyingVfxComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
     {
         CombatComp->OnHitConfirmed.RemoveDynamic(this, &UPoyingVfxComponent::HandleHitConfirmed);
         CombatComp->OnCalloutTriggered.RemoveDynamic(this, &UPoyingVfxComponent::HandleCalloutTriggered);
+        CombatComp->OnGuandaoMusouBeat.RemoveAll(this);
+        CombatComp->OnGuandaoWindup.RemoveAll(this);
         CombatComp->OnSwingStarted.RemoveDynamic(this, &UPoyingVfxComponent::HandleSwingStarted);
         CombatComp->OnBladePulseWindowChanged.RemoveDynamic(this, &UPoyingVfxComponent::HandleBladePulseWindowChanged);
     }
 
+    if (BladeLight) BladeLight->DestroyComponent();
+    if (GuandaoAura) GuandaoAura->DestroyComponent();
+    if (RimLight) RimLight->DestroyComponent();
+    if (AttackGrade) AttackGrade->DestroyComponent();
     if (WeaponTrailMesh)
     {
         WeaponTrailMesh->DestroyComponent();
@@ -438,6 +458,21 @@ void UPoyingVfxComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
         }
     }
 
+    if (Brush)
+    {
+        FVector Root, Tip;
+        if (!CombatComp.IsValid() || !WeaponTrailMesh || !SampleWeaponBladeSockets(Root,Tip) ||
+            !Brush->Draw(*WeaponTrailMesh, *CombatComp, DeltaTime, Root, Tip, GetOwnerFeetLocation(), GetOwner()->GetActorForwardVector()))
+        {
+            EndBrush();
+        }
+        else
+        {
+            UpdateBrushLighting();
+        }
+        return;
+    }
+
     if (!bWeaponTrailActive && !bWeaponTrailFadingOut)
     {
         SetComponentTickEnabled(false);
@@ -454,7 +489,23 @@ void UPoyingVfxComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
         }
 
         TrailFadeAlpha = FMath::Min(TrailFadeAlpha + DeltaTime * 10.f, 1.f);
-        TrailActiveRemainingSec -= DeltaTime;
+        if (GuandaoMusouBeat != INDEX_NONE)
+        {
+            // Read the same clock as the animation even during hit stop and speed buffs.
+            const bool bActive = CombatComp.IsValid() && CombatComp->IsTimedGuandaoMusou();
+            const float Elapsed = bActive ? CombatComp->GetMoveElapsedSeconds() : 0.f;
+            TrailActiveRemainingSec = bActive ? camp::warlordMusouBeats[GuandaoMusouBeat + 2].time - Elapsed : 0.f;
+            if (GuandaoMusouBeat == camp::musouPhaseCount(camp::HeroStyle::Guandao) - 1
+                && Elapsed >= camp::warlordMusouImpactTime && !bMusouBurstPlayed)
+            {
+                bMusouBurstPlayed = true;
+                SpawnMoveSlashArc(EPoyingMoveType::Musou);
+            }
+        }
+        else
+        {
+            TrailActiveRemainingSec -= DeltaTime;
+        }
         if (TrailActiveRemainingSec <= 0.f)
         {
             StopWeaponTrail();
@@ -476,6 +527,8 @@ void UPoyingVfxComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 
 void UPoyingVfxComponent::StartWeaponTrail(EPoyingMoveType MoveType)
 {
+    EndBrush();
+    GuandaoMusouBeat = INDEX_NONE;
     ActiveTrailSpec = ResolveMoveSpec(MoveType);
     TrailHeadIndex = 0;
     TrailSampleCount = 0;
@@ -522,7 +575,14 @@ void UPoyingVfxComponent::SpawnMoveSlashArc(EPoyingMoveType MoveType)
         return;
     }
 
-    const FPoyingSlashArcSpec Spec = ResolveMoveSpec(MoveType);
+    const bool bMusouBurst = MoveType == EPoyingMoveType::Musou && CombatComp.IsValid() && CombatComp->IsTimedGuandaoMusou();
+    FPoyingSlashArcSpec Spec = ResolveMoveSpec(MoveType);
+    if (bMusouBurst)
+    {
+        Spec.WidthCm *= .46f;
+        Spec.EmissiveIntensity *= .60f;
+        Spec.LifetimeSec = .28f;
+    }
     const FVector Forward = Owner->GetActorForwardVector();
     const FVector Up = Owner->GetActorUpVector();
 
@@ -607,11 +667,19 @@ void UPoyingVfxComponent::SpawnMoveSlashArc(EPoyingMoveType MoveType)
 
     if (MoveType == EPoyingMoveType::Musou)
     {
+        FPoyingVfxDebugOverrides Spiral = DebugOverrides;
+        if (bMusouBurst && !Spiral.bOverrideEnabled)
+        {
+            // Keep the silhouette visible through the low landing.
+            Spiral.bOverrideEnabled = true;
+            Spiral.WidthOverrideCm = 12.f;
+            Spiral.EmissiveOverride = 1.65f;
+        }
         PoolSubsystem->SpawnPooledDragonSpiral(
             Owner,
             150.f,
-            0.78f,
-            DebugOverrides,
+            bMusouBurst ? .46f : .78f,
+            Spiral,
             CachedSlashArcMaterial.Get(),
             QualityTier);
     }
@@ -640,6 +708,8 @@ void UPoyingVfxComponent::PreviewMoveVfx(EPoyingMoveType MoveType)
 
 void UPoyingVfxComponent::CancelAllOwnerVfx()
 {
+    UpdateGuandaoAura(0);
+    EndBrush();
     if (UWorld* World = GetWorld())
     {
         World->GetTimerManager().ClearTimer(PendingVfxTimerHandle);
@@ -671,6 +741,141 @@ FPoyingSlashArcSpec UPoyingVfxComponent::ResolveMoveSpec(EPoyingMoveType MoveTyp
     return UPoyingVfxDataAsset::GetDefaultGuanYuSpecForMove(MoveType);
 }
 
+bool UPoyingVfxComponent::UpdateGuandaoAura(int32 Tier)
+{
+    if (Tier < 2 || !GuandaoBrushMaterial || DebugOverrides.bOverrideEnabled)
+    {
+        if (GuandaoAura && GuandaoAura->IsVisible()) GuandaoAura->SetVisibility(false);
+        return false;
+    }
+    if (!GuandaoAura)
+    {
+        GuandaoAura = NewObject<UProceduralMeshComponent>(GetOwner());
+        GuandaoAura->SetupAttachment(GetOwner()->GetRootComponent());
+        GuandaoAura->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        GuandaoAura->SetGenerateOverlapEvents(false);
+        GuandaoAura->SetCastShadow(false);
+        GuandaoAura->SetMaterial(0, GuandaoBrushMaterial);
+        GuandaoAura->RegisterComponent();
+    }
+    if (Tier != AuraLevel)
+    {
+        AuraLevel = Tier;
+        FPoyingGuandaoFx::BuildAura(*GuandaoAura, Tier);
+    }
+    GuandaoAura->SetVisibility(true);
+    GuandaoAura->SetWorldLocationAndRotation(GetOwnerFeetLocation(), FRotator(0,GetWorld()->GetTimeSeconds()*141.,0));
+    return true;
+}
+
+void UPoyingVfxComponent::UpdateBrushLighting()
+{
+    AActor* Owner = GetOwner();
+    const APawn* Pawn = Cast<APawn>(Owner);
+    if (!Owner || !Pawn || !Pawn->IsLocallyControlled())
+    {
+        return;
+    }
+    if (!AttackGrade)
+    {
+        // An independent blend leaves map and player-camera settings intact.
+        AttackGrade = NewObject<UPostProcessComponent>(Owner);
+        AttackGrade->bUnbound = true;
+        AttackGrade->Priority = 35.f;
+        AttackGrade->BlendWeight = 0.f;
+        FPostProcessSettings& S = AttackGrade->Settings;
+        S.bOverride_SceneColorTint = true;
+        S.SceneColorTint = FLinearColor(.123f,.084f,.125f);
+        S.bOverride_ColorContrast = true;
+        S.ColorContrast = FVector4(1,1,1,1.08);
+        S.bOverride_BloomIntensity = true;
+        S.BloomIntensity = 1.42f;
+        S.bOverride_BloomThreshold = true;
+        S.BloomThreshold = .77f;
+        S.bOverride_VignetteIntensity = true;
+        S.VignetteIntensity = .71f;
+        AttackGrade->RegisterComponent();
+        auto MakeLight = [Owner](float Radius)
+        {
+            UPointLightComponent* Light = NewObject<UPointLightComponent>(Owner);
+            Light->SetMobility(EComponentMobility::Movable);
+            Light->SetCastShadows(false);
+            Light->SetUseInverseSquaredFalloff(false);
+            Light->SetLightFalloffExponent(2.f);
+            Light->SetAttenuationRadius(Radius);
+            Light->SetVisibility(false);
+            Light->RegisterComponent();
+            return Light;
+        };
+        BladeLight = MakeLight(445);
+        RimLight = MakeLight(700);
+    }
+    const float Flash = Brush->Flash;
+    AttackGrade->BlendWeight = FMath::Clamp(Brush->Shade - .29f*Flash,0.f,1.f);
+    BladeLight->SetWorldLocation(Brush->LightPosition);
+    BladeLight->SetLightColor(FLinearColor(1,.008f+.18f*Flash,.004f+.08f*Flash));
+    BladeLight->SetIntensity(34.f*Brush->Glow + 116.f*Flash);
+    BladeLight->SetVisibility(Brush->Glow + Flash > .015f);
+    RimLight->SetWorldLocation(Brush->RimPosition);
+    RimLight->SetLightColor(FLinearColor(1,.095f+.21f*Flash,.046f+.145f*Flash));
+    RimLight->SetIntensity(14.f*Brush->Glow+67.f*Flash);
+    RimLight->SetVisibility(Brush->Glow + Flash > .015f);
+}
+
+bool UPoyingVfxComponent::BeginBrush()
+{
+    if (!GuandaoBrushMaterial || !WeaponTrailMesh || DebugOverrides.bOverrideEnabled)
+    {
+        return false;
+    }
+    if (!Brush)
+    {
+        ClearWeaponTrailImmediate();
+        Brush = MakeShared<FPoyingGuandaoFx>();
+        WeaponTrailMesh->SetMaterial(0, GuandaoBrushMaterial);
+        WeaponTrailMesh->SetMaterial(1, GuandaoCindersMaterial);
+    }
+    SetComponentTickEnabled(true);
+    return true;
+}
+
+void UPoyingVfxComponent::EndBrush()
+{
+    if (AttackGrade) AttackGrade->BlendWeight = 0.f;
+    if (BladeLight) BladeLight->SetVisibility(false);
+    if (RimLight) RimLight->SetVisibility(false);
+    if (Brush)
+    {
+        Brush.Reset();
+        ClearWeaponTrailImmediate();
+        if (WeaponTrailMesh)
+        {
+            WeaponTrailMesh->SetMaterial(0, WeaponTrailMID);
+        }
+    }
+}
+
+void UPoyingVfxComponent::HandleGuandaoWindup(EPoyingMoveType Move)
+{
+    if (BeginBrush())
+    {
+        Brush->Windup(Move);
+    }
+}
+
+void UPoyingVfxComponent::HandleGuandaoMusouBeat(int32 Phase)
+{
+    if (BeginBrush())
+    {
+        Brush->Release(EPoyingMoveType::Musou, Phase);
+        return;
+    }
+    // Start a fresh ribbon at each change of direction. Reserve the spiral for the pivot.
+    StartWeaponTrail(EPoyingMoveType::Musou);
+    GuandaoMusouBeat = Phase;
+    bMusouBurstPlayed = false;
+}
+
 void UPoyingVfxComponent::HandleSwingStarted(EPoyingMoveType MoveType)
 {
     if (MoveType == EPoyingMoveType::Dodge || MoveType == EPoyingMoveType::Idle || MoveType == EPoyingMoveType::Guard)
@@ -687,12 +892,33 @@ void UPoyingVfxComponent::HandleSwingStarted(EPoyingMoveType MoveType)
 
     World->GetTimerManager().ClearTimer(PendingVfxTimerHandle);
 
+    if (MoveType == EPoyingMoveType::Musou && CombatComp.IsValid() && CombatComp->IsTimedGuandaoMusou())
+    {
+        return; // Driven by HandleGuandaoMusouBeat. The roar still plays once at startup.
+    }
+
     const bool bIsNormalLightAttack =
         (MoveType == EPoyingMoveType::Light) ||
         (MoveType == EPoyingMoveType::Return) ||
         (MoveType == EPoyingMoveType::Chop) ||
         (MoveType == EPoyingMoveType::Light4) ||
         (MoveType == EPoyingMoveType::Light5);
+
+    // Release is already synchronized to the combat clock for these clips.
+    if (CombatComp.IsValid() && MoveType == CombatComp->GetCurrentMove() && CombatComp->IsTimedGuandaoAttack())
+    {
+        if (BeginBrush())
+        {
+            Brush->Release(MoveType);
+            return;
+        }
+        StartWeaponTrail(MoveType);
+        if (!bIsNormalLightAttack)
+        {
+            SpawnMoveSlashArc(MoveType);
+        }
+        return;
+    }
 
     TWeakObjectPtr<UPoyingVfxComponent> WeakThis(this);
 
@@ -770,6 +996,12 @@ void UPoyingVfxComponent::HandleHitConfirmed(AActor* Target, int32 Damage, bool 
     LastImpactLocation = ImpactLoc;
     LastImpactTimeSeconds = World->GetTimeSeconds();
 
+    if (Brush && CombatComp.IsValid() && (CombatComp->IsTimedGuandaoAttack() || CombatComp->IsTimedGuandaoMusou()))
+    {
+        Brush->Impact(ImpactLoc - FVector::UpVector*15, -ImpactNormal, bBlocked);
+        return;
+    }
+
     if (bBlocked && ShieldSparkFX)
     {
         UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, ShieldSparkFX.Get(), ImpactLoc, FRotator::ZeroRotator);
@@ -832,6 +1064,14 @@ void UPoyingVfxComponent::HandleCalloutTriggered(EPoyingCalloutType Callout, flo
     }
 
     UPoyingVfxPoolSubsystem* PoolSubsystem = World->GetSubsystem<UPoyingVfxPoolSubsystem>();
+
+    if (Brush && (Callout == EPoyingCalloutType::GuardBreak || Callout == EPoyingCalloutType::Explosion))
+    {
+        const bool bRecent = World->GetTimeSeconds() - LastImpactTimeSeconds < .25;
+        Brush->Accent(bRecent ? LastImpactLocation : Owner->GetActorLocation() + Owner->GetActorForwardVector()*140,
+            Callout == EPoyingCalloutType::Explosion);
+        return;
+    }
 
     switch (Callout)
     {
@@ -942,6 +1182,11 @@ void UPoyingVfxComponent::HandleBladePulseWindowChanged(bool bWindowOpen)
         GlintOrigin = TipPos;
     }
 
+    if (Brush)
+    {
+        Brush->Accent(GlintOrigin, false);
+        return;
+    }
     const FLinearColor GoldenGlint(1.0f, 0.86f, 0.32f, 1.f);
     PoolSubsystem->SpawnPooledHitSpark(
         Owner,

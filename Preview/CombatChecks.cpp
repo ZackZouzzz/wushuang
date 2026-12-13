@@ -162,9 +162,58 @@ void TestSuite21_HitFeelCurvesAndMicroShake() {
     assert(PoyingEvaluateMicroShakeOffset(0.012f, -0.02f, amp, hz) == 0.0f);
 }
 
+void checkWarlordMusouTiming() {
+    const Swing s = warlordMusou();
+    assert(std::abs(s.prep + s.active + s.recover - 1.98f) < .0001f);
+    assert(musouPhaseCount(HeroStyle::Guandao) == 5 && musouPhaseCount(HeroStyle::TwinHalberd) == 8);
+    for (const auto beat : warlordMusouBeats) {
+        assert(std::abs(warlordMusouClipProgress(beat.time) * 80.f - beat.frame) < .001f);
+    }
+    assert(warlordMusouClipProgress(-1.f) == 0.f && warlordMusouClipProgress(3.f) == 1.f);
+    for (int fps : {15, 30, 60, 144}) {
+        float travel = 0.f;
+        for (int i = 1; i <= 2 * fps; ++i) {
+            float a = float(i-1) / fps, b = float(i) / fps;
+            assert(warlordMusouClipProgress(a) <= warlordMusouClipProgress(b));
+            travel += warlordMusouTravelCm(b) - warlordMusouTravelCm(a);
+        }
+        assert(std::abs(travel - 328.f) < .001f);
+    }
+    assert(warlordMusouTravelCm(.16f) == 0.f && warlordMusouTravelCm(1.2f) == 328.f);
+}
+
+void checkWarlordSweepTiming() {
+    for (float duration : {.80f, .88f, .84f, .98f}) {
+        const Swing base = swing(Move::Light);
+        const Swing light = warlordNormal(base, duration);
+        assert(light.damage == base.damage && light.force == base.force && light.reach == base.reach);
+        assert(std::abs(light.prep + light.active + light.recover - duration) < .0001f);
+        assert(std::abs(warlordBranchProgress(light.prep, light) * 80.f - 22.f) < .001f);
+        assert(std::abs(warlordBranchProgress(light.prep + light.active, light) * 80.f - 50.f) < .001f);
+        assert(std::abs(warlordBranchProgress(.75f * duration, light) * 80.f - 60.f) < .001f);
+        assert(warlordBranchProgress(-1.f, light) == 0.f && warlordBranchProgress(2.f, light) == 1.f);
+    }
+    const Swing baseline = swing(Move::Sweep, HeroStyle::Guandao);
+    const Swing s = warlordSweep();
+    assert(s.prep > baseline.prep && s.recover > baseline.recover);
+    assert(s.damage == baseline.damage && s.reach == baseline.reach && s.force == baseline.force);
+    const float end = s.prep + s.active;
+    assert(std::abs(end + s.recover - 1.30f) < 1e-5f);
+    const auto frame = [](float seconds) { return warlordSweepClipProgress(seconds) * 80.f; };
+    assert(frame(-.01f) == 0.f && frame(end + s.recover + .01f) == 80.f);
+    assert(std::abs(frame(s.prep) - 28.f) < .001f);
+    assert(std::abs(frame(s.prep + .5f * s.active) - 39.f) < .001f);
+    assert(std::abs(frame(end) - 50.f) < .001f);
+    for (int i = 1; i <= 1300; ++i) {
+        assert(frame(i * .001f) >= frame((i - 1) * .001f));
+    }
+}
+
 } // namespace
 void advance(Training& g, int steps){for(int i=0;i<steps;++i)g.step(1.f/120,{});}
 int main(){
+    checkWarlordMusouTiming();
+    checkWarlordSweepTiming();
     Training g;
     g.press(Key::Heavy);advance(g,140);
     assert(g.kills==5 && g.serial==5 && g.lastHits==5 && g.soldiers[5].hp==6);

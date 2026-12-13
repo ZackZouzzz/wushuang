@@ -449,6 +449,43 @@ int32 UPoyingCombatComponent::GetCurrentAuraTier() const
     return static_cast<int32>(CurrentAura.tier);
 }
 
+bool UPoyingCombatComponent::IsTimedGuandaoAttack() const
+{
+    return bUsingFallbackMoveTimer && CurrentMove != EPoyingMoveType::Idle
+        && CurrentMove != EPoyingMoveType::Dodge && CurrentMove != EPoyingMoveType::Guard
+        && CurrentMove != EPoyingMoveType::Musou
+        && HeroOwner.IsValid() && HeroOwner->GetWeaponStyle() == EPoyingWeaponStyle::Guandao;
+}
+
+bool UPoyingCombatComponent::IsTimedGuandaoMusou() const
+{
+    return bUsingFallbackMoveTimer && CurrentMove == EPoyingMoveType::Musou
+        && HeroOwner.IsValid() && HeroOwner->GetWeaponStyle() == EPoyingWeaponStyle::Guandao;
+}
+
+float UPoyingCombatComponent::GetGuandaoClipProgress() const
+{
+    if (IsTimedGuandaoMusou())
+    {
+        return camp::warlordMusouClipProgress(MoveElapsedSeconds);
+    }
+    if (CurrentMove == EPoyingMoveType::Guard || CurrentMove == EPoyingMoveType::Dodge)
+    {
+        const float Duration = CurrentMove == EPoyingMoveType::Guard ? .42f : .24f;
+        return FMath::Clamp(MoveElapsedSeconds / Duration, 0.f, 1.f);
+    }
+    if (IsTimedGuandaoAttack())
+    {
+        return CurrentMove == EPoyingMoveType::Sweep
+            ? camp::warlordSweepClipProgress(MoveElapsedSeconds)
+            : camp::warlordBranchProgress(MoveElapsedSeconds, GetSwingDataForMove(CurrentMove, camp::HeroStyle::Guandao));
+    }
+    float Progress = 0.f;
+    bool bHeavy = false;
+    GetCurrentAttackCurveProgress(Progress, bHeavy);
+    return Progress;
+}
+
 bool UPoyingCombatComponent::GetCurrentAttackCurveProgress(float& OutAlpha, bool& bOutHeavyOrCharge) const
 {
     if (CurrentMove == EPoyingMoveType::Idle ||
@@ -926,7 +963,10 @@ bool UPoyingCombatComponent::TriggerLauncherUppercut()
     bUsingFallbackMoveTimer = !bPlayedMontage;
 
     TriggerCameraFovKick(3.2f);
-    OnSwingStarted.Broadcast(EPoyingMoveType::Lift);
+    if (!IsTimedGuandaoAttack())
+    {
+        OnSwingStarted.Broadcast(EPoyingMoveType::Lift);
+    }
     return true;
 }
 
@@ -1333,7 +1373,12 @@ bool UPoyingCombatComponent::CanConsumeQueuedInputNow() const
         const bool bHeavyCommit = IsHeavyCommitMove(CurrentMove);
         const bool bEarlyDodge = (QueuedInput == EPoyingCombatInput::Dodge && CurrentSwingHits > 0 && !bHeavyCommit);
         float CancelTail = bEarlyDodge ? -0.015f : (bHeavyCommit ? 0.20f : 0.045f);
-        if (!bEarlyDodge)
+        if (!bEarlyDodge && IsTimedGuandaoAttack() && !IsHeavyOrChargeMove(CurrentMove))
+        {
+            // The next normal starts in the outgoing pose at sample 60/80.
+            CancelTail = SwingData.recover / 3.f;
+        }
+        else if (!bEarlyDodge)
         {
             if (CurrentMove == EPoyingMoveType::Light ||
                 CurrentMove == EPoyingMoveType::Return ||
@@ -1609,7 +1654,15 @@ void UPoyingCombatComponent::ExecuteMove(EPoyingCombatInput InputKey)
         }
     }
     bUsingFallbackMoveTimer = !bPlayedMontage;
-    OnSwingStarted.Broadcast(CurrentMove);
+    if (IsTimedGuandaoMusou() || (CurrentMove == EPoyingMoveType::Sweep && IsTimedGuandaoAttack()))
+    {
+        OnGuandaoWindup.Broadcast(CurrentMove);
+    }
+    // Two-handed attacks play sound and trail at release on the combat clock.
+    if (!IsTimedGuandaoAttack())
+    {
+        OnSwingStarted.Broadcast(CurrentMove);
+    }
 }
 
 void UPoyingCombatComponent::TickFallbackMove(float DeltaTime)
@@ -1650,7 +1703,8 @@ void UPoyingCombatComponent::TickFallbackMove(float DeltaTime)
 
     if (CurrentMove == EPoyingMoveType::Musou)
     {
-        const camp::Swing TotalSwing = camp::swing(camp::Move::Musou, CoreStyle);
+        const bool bGuandao = CoreStyle == camp::HeroStyle::Guandao;
+        const camp::Swing TotalSwing = GetSwingDataForMove(CurrentMove, CoreStyle);
         const int32 TotalPhases = camp::musouPhaseCount(CoreStyle);
         const float PhaseLen = camp::musouPhaseLen(CoreStyle);
         const float RushEnd = TotalSwing.prep + TotalSwing.active - PhaseLen;
@@ -1665,24 +1719,47 @@ void UPoyingCombatComponent::TickFallbackMove(float DeltaTime)
             HeroOwner->SetWeaponSwingTransform(WindupYawDeg, -10.f * PrepAlpha);
         }
 
-        if (MoveElapsedSeconds >= TotalSwing.prep && MoveElapsedSeconds < RushEnd)
+        if (bGuandao)
         {
-            const float RushSpeedCm = (CoreStyle == camp::HeroStyle::TwinHalberd) ? 470.f : 410.f;
-            HeroOwner->AddActorWorldOffset(HeroOwner->GetActorForwardVector().GetSafeNormal2D() * (RushSpeedCm * DeltaTime), true);
+            const float StepCm = camp::warlordMusouTravelCm(MoveElapsedSeconds) - camp::warlordMusouTravelCm(PrevMoveElapsed);
+            if (StepCm > 0.f)
+            {
+                HeroOwner->AddActorWorldOffset(HeroOwner->GetActorForwardVector().GetSafeNormal2D() * StepCm, true);
+            }
+        }
+        else if (MoveElapsedSeconds >= TotalSwing.prep && MoveElapsedSeconds < RushEnd)
+        {
+            HeroOwner->AddActorWorldOffset(HeroOwner->GetActorForwardVector().GetSafeNormal2D() * (470.f * DeltaTime), true);
         }
 
-        if (MoveElapsedSeconds >= TotalSwing.prep && PrevMoveElapsed <= TotalSwing.prep + TotalSwing.active)
+        // Clip each Guandao tick to the beats it overlaps, including reversals.
+        // The twin style keeps its single fixed-length slice per frame.
+        const int32 FirstPhase = bGuandao ? 0 : FMath::Clamp(
+            FMath::FloorToInt((MoveElapsedSeconds - TotalSwing.prep) / PhaseLen), 0, TotalPhases - 1);
+        const int32 PhaseLimit = bGuandao ? TotalPhases : FirstPhase + 1;
+        for (int32 Phase = FirstPhase; Phase < PhaseLimit; ++Phase)
         {
-            const int32 Phase = FMath::Clamp(FMath::FloorToInt((MoveElapsedSeconds - TotalSwing.prep) / PhaseLen), 0, TotalPhases - 1);
+            const float SliceStart = bGuandao ? camp::warlordMusouBeats[Phase + 1].time
+                : TotalSwing.prep + static_cast<float>(Phase) * PhaseLen;
+            const float SliceEnd = bGuandao ? camp::warlordMusouBeats[Phase + 2].time
+                : TotalSwing.prep + static_cast<float>(Phase + 1) * PhaseLen;
+            if (MoveElapsedSeconds <= SliceStart || PrevMoveElapsed >= SliceEnd)
+            {
+                continue;
+            }
             if (Phase != FallbackMusouPhase)
             {
                 FallbackMusouPhase = Phase;
                 bFrozenOnceThisSwing = false;
                 FallbackStruckActors.Reset();
+                if (bGuandao)
+                {
+                    OnGuandaoMusouBeat.Broadcast(Phase);
+                }
             }
 
-            const float SliceStart = TotalSwing.prep + static_cast<float>(Phase) * PhaseLen;
-            const camp::Swing Slice = camp::musouSlice(Phase, CoreStyle);
+            camp::Swing Slice = camp::musouSlice(Phase, CoreStyle);
+            Slice.active = SliceEnd - SliceStart;
             const float SafeSliceActive = FMath::Max(Slice.active, 0.001f);
             const float AlphaPrev = FMath::Clamp((PrevMoveElapsed - SliceStart) / SafeSliceActive, 0.f, 1.f);
             const float AlphaCurr = FMath::Clamp((MoveElapsedSeconds - SliceStart) / SafeSliceActive, 0.f, 1.f);
@@ -1694,7 +1771,11 @@ void UPoyingCombatComponent::TickFallbackMove(float DeltaTime)
             {
                 const float SpinYawDeg = FMath::Lerp(-180.f, 180.f, AlphaCurr);
                 HeroOwner->SetWeaponSwingTransform(SpinYawDeg, 0.f);
-                PerformFallbackSweepArc(Slice, -camp::pi - 0.2f, camp::pi + 0.2f, MusouColor, PrevAng, CurrAng);
+                // The full-circle burst lands as the hero comes back around to the front.
+                if (!bGuandao || MoveElapsedSeconds >= camp::warlordMusouImpactTime)
+                {
+                    PerformFallbackSweepArc(Slice, -camp::pi - 0.2f, camp::pi + 0.2f, MusouColor, PrevAng, CurrAng);
+                }
             }
             else
             {
@@ -1738,7 +1819,25 @@ void UPoyingCombatComponent::TickFallbackMove(float DeltaTime)
                             ? 115.f
                             : 63.f;
 
-    if (MoveElapsedSeconds < SwingData.prep + SwingData.active)
+    if (IsTimedGuandaoAttack())
+    {
+        if (PrevMoveElapsed < SwingData.prep && MoveElapsedSeconds >= SwingData.prep)
+        {
+            OnSwingStarted.Broadcast(CurrentMove);
+        }
+
+        // Plant first, then step into the swing. Preserve the original travel
+        // even when a frame straddles the start or end of the step.
+        const camp::Swing Original = GetBaseSwingData(CurrentMove, CoreStyle);
+        const float StepEnd = SwingData.prep + SwingData.active;
+        const float StepStart = StepEnd - (Original.prep + Original.active);
+        const float StepTime = FMath::Min(MoveElapsedSeconds, StepEnd) - FMath::Max(PrevMoveElapsed, StepStart);
+        if (StepTime > 0.f)
+        {
+            HeroOwner->AddActorWorldOffset(HeroOwner->GetActorForwardVector().GetSafeNormal2D() * (StepSpeedCm * StepTime), true);
+        }
+    }
+    else if (MoveElapsedSeconds < SwingData.prep + SwingData.active)
     {
         HeroOwner->AddActorWorldOffset(HeroOwner->GetActorForwardVector().GetSafeNormal2D() * (StepSpeedCm * DeltaTime), true);
     }
@@ -2402,13 +2501,35 @@ void UPoyingCombatComponent::StartBossKillCam(float RealDurationSeconds, float G
     UGameplayStatics::SetGlobalTimeDilation(this, FMath::Clamp(GlobalDilation, 0.05f, 1.f));
 }
 
+bool UPoyingCombatComponent::IsFramedGuandaoMove() const
+{
+    return IsTimedGuandaoMusou() || (CurrentMove == EPoyingMoveType::Sweep && IsTimedGuandaoAttack());
+}
+
 void UPoyingCombatComponent::TriggerCameraFovKick(float KickDeltaDeg)
 {
     if (HeroCamera.IsValid())
     {
+        if (IsFramedGuandaoMove()) KickDeltaDeg *= .24f * GetCameraShakeScale();
         CurrentFovKickOffset = FMath::Clamp(FMath::Max(CurrentFovKickOffset, KickDeltaDeg), -10.f, 12.f);
         HeroCamera->SetFieldOfView(BaseCameraFov + CurrentFovKickOffset);
     }
+}
+
+float UPoyingCombatComponent::GetCameraShakeScale() const
+{
+    if (UGameInstance* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr)
+    {
+        if (UPoyingPlatformSubsystem* Platform = GI->GetSubsystem<UPoyingPlatformSubsystem>())
+        {
+            if (const UPoyingSaveGame* SaveData = Platform->GetSaveData())
+            {
+                return FMath::Clamp(SaveData->CameraShakeScale, 0.f, 2.f);
+            }
+        }
+    }
+
+    return 1.f;
 }
 
 void UPoyingCombatComponent::TriggerCameraShake(float MagnitudeCm, float DurationSeconds)
@@ -2417,19 +2538,7 @@ void UPoyingCombatComponent::TriggerCameraShake(float MagnitudeCm, float Duratio
     {
         return;
     }
-
-    float ShakeScale = 1.f;
-    if (UGameInstance* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr)
-    {
-        if (UPoyingPlatformSubsystem* Platform = GI->GetSubsystem<UPoyingPlatformSubsystem>())
-        {
-            if (const UPoyingSaveGame* SaveData = Platform->GetSaveData())
-            {
-                ShakeScale = FMath::Clamp(SaveData->CameraShakeScale, 0.f, 2.f);
-            }
-        }
-    }
-
+    const float ShakeScale = GetCameraShakeScale();
     const float ScaledMag = MagnitudeCm * ShakeScale;
     if (ScaledMag <= 0.01f)
     {
@@ -2443,6 +2552,34 @@ void UPoyingCombatComponent::TriggerCameraShake(float MagnitudeCm, float Duratio
 }
 
 camp::Swing UPoyingCombatComponent::GetSwingDataForMove(EPoyingMoveType InMove, camp::HeroStyle Style)
+{
+    camp::Swing Data = GetBaseSwingData(InMove, Style);
+    if (Style != camp::HeroStyle::Guandao)
+    {
+        return Data;
+    }
+    switch (InMove)
+    {
+    case EPoyingMoveType::Light:
+    case EPoyingMoveType::Return:      return camp::warlordNormal(Data, .80f);
+    case EPoyingMoveType::Chop:        return camp::warlordNormal(Data, .88f);
+    case EPoyingMoveType::Light4:
+    case EPoyingMoveType::Light5:      return camp::warlordNormal(Data, .84f);
+    case EPoyingMoveType::Light6:      return camp::warlordNormal(Data, .98f);
+    case EPoyingMoveType::Sweep:       return camp::warlordSweep();
+    case EPoyingMoveType::Musou:       return camp::warlordMusou();
+    case EPoyingMoveType::Lift:        Data.prep = .20f; Data.active = .21f; Data.recover = .32f; break;
+    case EPoyingMoveType::C3_Rush:     Data.prep = .21f; Data.active = .20f; Data.recover = .34f; break;
+    case EPoyingMoveType::Whirl:       Data.prep = .29f; Data.active = .30f; Data.recover = .41f; break;
+    case EPoyingMoveType::C5_LaunchWave: Data.prep = .33f; Data.active = .30f; Data.recover = .42f; break;
+    case EPoyingMoveType::C6_Finisher: Data.prep = .42f; Data.active = .36f; Data.recover = .52f; break;
+    case EPoyingMoveType::AirSlam:     Data.prep = .21f; Data.active = .19f; Data.recover = .38f; break;
+    default: break;
+    }
+    return Data;
+}
+
+camp::Swing UPoyingCombatComponent::GetBaseSwingData(EPoyingMoveType InMove, camp::HeroStyle Style)
 {
     const bool bTwin = (Style == camp::HeroStyle::TwinHalberd);
     switch (InMove)

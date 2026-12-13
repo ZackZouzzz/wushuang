@@ -157,6 +157,17 @@ public:
     void SetHitFeelTuning(const FPoyingHitFeelTuning& NewTuning) { HitFeelTuning = NewTuning; }
 
     bool GetCurrentAttackCurveProgress(float& OutAlpha, bool& bOutHeavyOrCharge) const;
+    bool IsTimedGuandaoAttack() const;
+    bool IsTimedGuandaoMusou() const;
+    DECLARE_MULTICAST_DELEGATE_OneParam(FOnGuandaoMusouBeat, int32);
+    FOnGuandaoMusouBeat OnGuandaoMusouBeat;
+    DECLARE_MULTICAST_DELEGATE_OneParam(FOnGuandaoWindup, EPoyingMoveType);
+    FOnGuandaoWindup OnGuandaoWindup;
+    float GetGuandaoClipProgress() const;
+    float GetActivePhaseStartSeconds() const;
+    float GetActivePhaseEndSeconds() const;
+    bool IsFramedGuandaoMove() const;
+    float GetCameraShakeScale() const;
 
     UPROPERTY(BlueprintAssignable, Category = "Poying|Events")
     FOnPoyingSwingStarted OnSwingStarted;
@@ -187,11 +198,11 @@ protected:
     void RegisterComboHits(int32 AddedHits = 1);
     void SetBladePulseWindowState(bool bNewOpen);
     void RefreshBladePulseWindowState();
-    float GetActivePhaseStartSeconds() const;
-    float GetActivePhaseEndSeconds() const;
+
     void SpawnHeavyAuraBladeWave();
     void SpawnExBurstBladeWave();
 
+    static camp::Swing GetBaseSwingData(EPoyingMoveType InMove, camp::HeroStyle Style);
     static camp::Swing GetSwingDataForMove(EPoyingMoveType InMove, camp::HeroStyle Style);
     static bool IsHeavyCommitMove(EPoyingMoveType InMove);
     static bool IsHeavyOrChargeMove(EPoyingMoveType InMove);

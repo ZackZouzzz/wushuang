@@ -1,4 +1,5 @@
 #include "World/PoyingDestructibleProp.h"
+#include "World/PoyingImpactField.h"
 #include "Characters/PoyingEnemyCharacter.h"
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -56,6 +57,8 @@ bool APoyingDestructibleProp::TriggerDestroy(AActor* InstigatorActor)
         return false;
     }
     bIntact = false;
+    APoyingImpactField::Spawn(*this, GetActorLocation(), GetActorForwardVector(),
+        PropType == EPoyingPropType::OilJar ? EPoyingRupture::Jar : EPoyingRupture::Crate);
 
     if (DestroyFX)
     {

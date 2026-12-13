@@ -21,6 +21,7 @@ class POYING_API UPoyingVfxComponent : public UActorComponent
 
 public:
     UPoyingVfxComponent();
+    bool UpdateGuandaoAura(int32 Tier);
 
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -87,6 +88,12 @@ protected:
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> WeaponTrailMID;
 
+    UPROPERTY(EditDefaultsOnly, Category = "Poying|VFX")
+    TObjectPtr<UMaterialInterface> GuandaoBrushMaterial;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInterface> GuandaoCindersMaterial;
+
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInterface> CachedSlashArcMaterial;
 
@@ -102,6 +109,21 @@ private:
 
     static constexpr int32 MaxTrailSamples = 12;
 
+    TSharedPtr<class FPoyingGuandaoFx> Brush;
+    UPROPERTY(Transient)
+    TObjectPtr<UProceduralMeshComponent> GuandaoAura;
+    int32 AuraLevel = 0;
+    UPROPERTY(Transient)
+    TObjectPtr<class UPostProcessComponent> AttackGrade;
+    UPROPERTY(Transient)
+    TObjectPtr<class UPointLightComponent> BladeLight;
+    UPROPERTY(Transient)
+    TObjectPtr<class UPointLightComponent> RimLight;
+    void UpdateBrushLighting();
+    bool BeginBrush();
+    void EndBrush();
+    void HandleGuandaoWindup(EPoyingMoveType Move);
+    void HandleGuandaoMusouBeat(int32 Phase);
     void InitializeWeaponTrailMesh();
     void ResolveVfxAssets();
     UPrimitiveComponent* ResolveWeaponMeshComponent();
@@ -126,6 +148,8 @@ private:
     bool bWeaponTrailActive = false;
     bool bWeaponTrailFadingOut = false;
     float TrailActiveRemainingSec = 0.f;
+    int32 GuandaoMusouBeat = INDEX_NONE;
+    bool bMusouBurstPlayed = false;
     float TrailFadeAlpha = 0.f;
 
     FVector LastImpactLocation = FVector::ZeroVector;

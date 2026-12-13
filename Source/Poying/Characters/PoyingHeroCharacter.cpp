@@ -14,6 +14,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Core/PoyingHitFeelConfig.h"
+#include "Core/PoyingMoveRules.h"
 #include "Data/PoyingWeaponDataAsset.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/GameInstance.h"
@@ -195,6 +196,11 @@ void APoyingHeroCharacter::BeginPlay()
             SkelMesh->PlayAnimation(StartAnim, true);
             ActivePlayedAnim = StartAnim;
             LastAnimMove = EPoyingMoveType::Idle;
+            if (!GuandaoMoves.IsEmpty())
+            {
+                SkelMesh->RegisterOnBoneTransformsFinalizedDelegate(
+                    FOnBoneTransformsFinalizedMultiCast::FDelegate::CreateUObject(this, &APoyingHeroCharacter::UpdateGuandaoGrip));
+            }
         }
     }
 
@@ -239,6 +245,8 @@ void APoyingHeroCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
     CameraPunchOffset = FVector::ZeroVector;
     CameraFovKick = 0.f;
     CameraRollKick = 0.f;
+    GuandaoFraming = FRotator::ZeroRotator;
+    GuandaoFovOffset = 0.f;
     bHasActiveImpactCamera = false;
     ResetAirborneJuggleState();
     if (ExecutionSlowMoRemaining > 0.f)
@@ -303,6 +311,55 @@ void APoyingHeroCharacter::ResetAirborneJuggleState()
     }
 }
 
+void APoyingHeroCharacter::UpdateGuandaoFraming(float DeltaSeconds)
+{
+    // Compose with lock-on and the existing hit kick. An interrupted move eases back
+    // to the current player view without restoring a saved camera transform.
+    FRotator Framing = FRotator::ZeroRotator;
+    float Zoom = 0.f;
+    if (CombatComponent && CombatComponent->IsFramedGuandaoMove() && IsAlive()
+        && IsLocallyControlled() && FMath::IsNearlyZero(ExecutionFovOffset))
+    {
+        const bool bMusou = CombatComponent->IsTimedGuandaoMusou();
+        const float Scale = FMath::Min(1.f,CombatComponent->GetCameraShakeScale());
+        const float T = CombatComponent->GetMoveElapsedSeconds();
+        const float Contact = bMusou ? camp::warlordMusouImpactTime :
+            .5f*(CombatComponent->GetActivePhaseStartSeconds()+CombatComponent->GetActivePhaseEndSeconds());
+        const float D = T - Contact;
+        const float Load = FMath::SmoothStep(0.f,bMusou ? .32f : .35f,T)
+            * (1-FMath::SmoothStep(-.085f,.065f,D)) * Scale;
+        const float Pivot = bMusou ? FMath::SmoothStep(.9f,1.34f,T)*Load : 0.f;
+        const float Release = FMath::SmoothStep(-.04f,.07f,D)*(1-FMath::SmoothStep(.08f,.4f,D))*Scale;
+        const float Pan = HardLockTarget.IsValid() ? .28f : 1.f;
+        Zoom = -(bMusou ? 8.5f : 6.5f)*Load - 3.f*Pivot + (bMusou ? 4.2f : 2.65f)*Release;
+        Framing = FRotator((bMusou ? 2.7f : 1.2f)*Load + 1.8f*Release,
+            Pan*((bMusou ? -3.8f : -1.7f)*Load + 2.f*Pivot + 1.4f*Release),
+            -1.25f*Load - .85f*Pivot + 1.5f*Release);
+    }
+    else if (GuandaoFovOffset == 0.f && GuandaoFraming.IsZero())
+    {
+        return;
+    }
+    const float Weight = 1.f-FMath::Exp(-DeltaSeconds*27.f);
+    GuandaoFraming = FMath::Lerp(GuandaoFraming,Framing,Weight);
+    GuandaoFovOffset = FMath::Lerp(GuandaoFovOffset,Zoom,Weight);
+    if (Framing.IsZero() && GuandaoFraming.IsNearlyZero(.01f) && FMath::Abs(GuandaoFovOffset)<.02f)
+    {
+        GuandaoFraming = FRotator::ZeroRotator;
+        GuandaoFovOffset = 0.f;
+    }
+}
+
+void APoyingHeroCharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
+{
+    Super::CalcCamera(DeltaTime, OutResult);
+    if (FollowCamera && FollowCamera->IsActive() && IsLocallyControlled())
+    {
+        OutResult.FOV += GuandaoFovOffset;
+        OutResult.Rotation += GuandaoFraming;
+    }
+}
+
 void APoyingHeroCharacter::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
@@ -320,6 +377,7 @@ void APoyingHeroCharacter::Tick(float DeltaSeconds)
         ValorBuffTimer = FMath::Max(0.f, ValorBuffTimer - DeltaSeconds);
     }
     UpdateExecutionCinematic(RealDelta);
+    UpdateGuandaoFraming(DeltaSeconds);
 
     ExecutableScanTimer += RealDelta;
     if (ExecutableScanTimer >= 0.10f)
@@ -440,7 +498,11 @@ void APoyingHeroCharacter::Tick(float DeltaSeconds)
     UpdateMountedCavalry(DeltaSeconds);
     UpdateTrampleCameraShake(DeltaSeconds);
     const int32 AuraTier = CombatComponent ? CombatComponent->GetCurrentAuraTier() : 0;
-    if (CombatComponent && (AuraTier >= 2 || CombatComponent->IsComboFeverActive()))
+    const bool bFever = CombatComponent && CombatComponent->IsComboFeverActive();
+    const int32 GuandaoTier = WeaponStyle == EPoyingWeaponStyle::Guandao && IsAlive()
+        ? FMath::Max(AuraTier, bFever ? 3 : 0) : 0;
+    const bool bCustomAura = VfxComponent && VfxComponent->UpdateGuandaoAura(GuandaoTier);
+    if (!bCustomAura && CombatComponent && (AuraTier >= 2 || bFever))
     {
         FeverAuraDrawTimer += DeltaSeconds;
         if (FeverAuraDrawTimer >= 0.06f)
@@ -507,7 +569,19 @@ void APoyingHeroCharacter::Tick(float DeltaSeconds)
                 bool bCurveHeavy = false;
                 if (CombatComponent && CombatComponent->GetCurrentAttackCurveProgress(CurveAlpha, bCurveHeavy))
                 {
-                    SkelMesh->GlobalAnimRateScale = PoyingEvaluateAttackPlayRate(Tuning, CurveAlpha, bCurveHeavy);
+                    // Auto-fit long 3-4s Meshy single-slash clips so the entire wind-up -> sweep -> follow-through
+                    // completes cleanly inside the single-attack window instead of cutting off at ~20%.
+                    float ClipFitScale = 1.0f;
+                    if (const UAnimSequence* ActiveAnim = ActivePlayedAnim.Get())
+                    {
+                        const float ClipLen = ActiveAnim->GetPlayLength();
+                        if (ClipLen > 1.25f)
+                        {
+                            const float TargetMoveDur = bCurveHeavy ? 0.90f : 0.72f;
+                            ClipFitScale = FMath::Clamp((ClipLen * 0.76f) / TargetMoveDur, 1.40f, 3.60f);
+                        }
+                    }
+                    SkelMesh->GlobalAnimRateScale = PoyingEvaluateAttackPlayRate(Tuning, CurveAlpha, bCurveHeavy) * ClipFitScale;
                 }
                 else if (!FMath::IsNearlyEqual(SkelMesh->GlobalAnimRateScale, 1.0f))
                 {
@@ -725,7 +799,7 @@ void APoyingHeroCharacter::PerformMidAirHoverSlash()
             : (LightAttackAnim3 ? LightAttackAnim3.Get() : HeavyAttackAnim.Get());
     }
 
-    if (AirSlashAnim)
+    if (AirSlashAnim && (WeaponStyle != EPoyingWeaponStyle::Guandao || !GuandaoAirCombo.IsValidIndex(AirComboStep - 1)))
     {
         LastCombatAnim = AirSlashAnim;
         if (USkeletalMeshComponent* SkelMesh = GetMesh())
@@ -773,7 +847,7 @@ void APoyingHeroCharacter::TriggerAirborneJumpCleave()
             {
                 UAnimSequence* PlungeAnim = JumpAttackAnim ? JumpAttackAnim.Get()
                     : (HeavyAttackAnim ? HeavyAttackAnim.Get() : LightAttackAnim.Get());
-                if (PlungeAnim)
+                if (PlungeAnim && (WeaponStyle != EPoyingWeaponStyle::Guandao || !GuandaoMoves.Contains(EPoyingMoveType::AirSlam)))
                 {
                     SkelMesh->PlayAnimation(PlungeAnim, false);
                     SkelMesh->SetPlayRate(0.52f);
@@ -1075,7 +1149,11 @@ void APoyingHeroCharacter::TriggerDirectionalImpactCamera(const FVector& SlashDi
         }
     }
 
-    const float PunchDist = Tuning.CameraPunchDistanceCm * WeightScale;
+    // Multi-target hits can reverse the impact sign on consecutive ticks.
+    // Let the move own the large camera motion and retain a small contact cue.
+    const float KickScale = CombatComponent && CombatComponent->IsFramedGuandaoMove()
+        ? .21f * CombatComponent->GetCameraShakeScale() : 1.f;
+    const float PunchDist = Tuning.CameraPunchDistanceCm * WeightScale * FMath::Sqrt(KickScale);
     CameraPunchOffset = FVector(
         -PunchDist * 0.35f + LocalSlashDir.X * PunchDist * 0.45f,
         LocalSlashDir.Y * PunchDist,
@@ -1084,8 +1162,8 @@ void APoyingHeroCharacter::TriggerDirectionalImpactCamera(const FVector& SlashDi
     const float FovPunch = bMusou
         ? Tuning.MusouFovPunchDeg
         : (bHeavy ? Tuning.HeavyFovPunchDeg : Tuning.LightFovPunchDeg);
-    CameraFovKick = FMath::Max(CameraFovKick, FovPunch);
-    CameraRollKick = Tuning.CameraRollKickDeg * WeightScale * Sign;
+    CameraFovKick = FMath::Max(CameraFovKick, FovPunch * KickScale);
+    CameraRollKick = Tuning.CameraRollKickDeg * WeightScale * Sign * KickScale;
     bHasActiveImpactCamera = true;
 
     if (CameraBoom)
@@ -1130,7 +1208,7 @@ void APoyingHeroCharacter::ToggleWeaponStyle()
                     UAnimSequence* SwitchSpinAnim = GuardBreakAnim ? GuardBreakAnim.Get()
                         : (LightAttackAnim3 ? LightAttackAnim3.Get()
                             : (HeavyAttackAnim ? HeavyAttackAnim.Get() : LightAttackAnim.Get()));
-                    if (SwitchSpinAnim)
+                    if (SwitchSpinAnim && (WeaponStyle != EPoyingWeaponStyle::Guandao || !GuandaoMoves.Contains(EPoyingMoveType::Whirl)))
                     {
                         LastCombatAnim = SwitchSpinAnim;
                         SkelMesh->PlayAnimation(SwitchSpinAnim, false);
@@ -1145,6 +1223,7 @@ void APoyingHeroCharacter::ToggleWeaponStyle()
 
 void APoyingHeroCharacter::ApplyActiveWeaponSetup()
 {
+    RestoreGuandaoGrip();
     UPoyingWeaponDataAsset* ActiveData = (WeaponStyle == EPoyingWeaponStyle::TwinHalberd)
         ? TwinHalberdWeaponData.Get()
         : GuandaoWeaponData.Get();
@@ -1203,6 +1282,44 @@ void APoyingHeroCharacter::ApplyActiveWeaponSetup()
     {
         CombatComponent->SetActiveWeaponData(ActiveData);
     }
+}
+
+void APoyingHeroCharacter::RestoreGuandaoGrip()
+{
+    if (PreGuandaoWeaponTransform.IsSet() && PrimaryWeaponMesh)
+    {
+        PrimaryWeaponMesh->SetRelativeTransform(PreGuandaoWeaponTransform.GetValue());
+        PreGuandaoWeaponTransform.Reset();
+    }
+}
+
+void APoyingHeroCharacter::UpdateGuandaoGrip()
+{
+    // Use the evaluated pose so the prop and hands stay on the same frame.
+    if (WeaponStyle != EPoyingWeaponStyle::Guandao || !bUseGuandaoGrip
+        || !PrimaryWeaponMesh || !PrimaryWeaponMesh->GetStaticMesh())
+    {
+        RestoreGuandaoGrip();
+        return;
+    }
+
+    const USkeletalMeshComponent* MeshComp = GetMesh();
+    const FVector Left = FMath::Lerp(MeshComp->GetSocketLocation(TEXT("LeftHand")),
+        MeshComp->GetSocketLocation(TEXT("LeftHandMiddle1")), 0.75);
+    const FVector Right = FMath::Lerp(MeshComp->GetSocketLocation(TEXT("RightHand")),
+        MeshComp->GetSocketLocation(TEXT("RightHandMiddle1")), 0.75);
+    const FVector Axis = (Left - Right).GetSafeNormal();
+    if (Axis.IsNearlyZero())
+    {
+        return;
+    }
+    if (!PreGuandaoWeaponTransform.IsSet())
+    {
+        PreGuandaoWeaponTransform = PrimaryWeaponMesh->GetRelativeTransform();
+    }
+    // The Warlord preview uses a Z-aligned prop with its center 28 cm beyond the grip midpoint.
+    PrimaryWeaponMesh->SetWorldLocationAndRotation((Left + Right) * 0.5 + Axis * 28.0,
+        FRotationMatrix::MakeFromZ(Axis).ToQuat());
 }
 
 void APoyingHeroCharacter::RefreshMovementSpeed()
@@ -1642,6 +1759,65 @@ void APoyingHeroCharacter::UpdateHardLockCamera(float DeltaSeconds)
     }
 }
 
+UAnimSequence* APoyingHeroCharacter::SelectGuandaoPose(EPoyingMoveType Move, bool bFalling, float Speed,
+    float& Phase, float& Rate) const
+{
+    // A nonnegative phase samples the pose directly. Only idle and gait cycles free-run.
+    const auto Clip = [this](EPoyingMoveType Key) { return GuandaoMoves.FindRef(Key).Get(); };
+    if (ExecutionAnimRemaining > 0.f)
+    {
+        Phase = 1.f - ExecutionAnimRemaining / .55f;
+        return Clip(EPoyingMoveType::C6_Finisher);
+    }
+    if (Move == EPoyingMoveType::Dodge || Move == EPoyingMoveType::Guard || Move == EPoyingMoveType::Musou)
+    {
+        Phase = CombatComponent->GetGuandaoClipProgress();
+        return Clip(Move);
+    }
+    if (bAirPlungeActive && bFalling)
+    {
+        Phase = .40f * FMath::Clamp((1.25f - AirPlungeAnimTimer) / .22f, 0.f, 1.f);
+        return Clip(EPoyingMoveType::AirSlam);
+    }
+    if (!bFalling && AirPlungeAnimTimer > 0.f)
+    {
+        Phase = 1.f - .475f * AirPlungeAnimTimer / .28f;
+        return Clip(EPoyingMoveType::AirSlam);
+    }
+    if (bFalling && AirSlashAnimTimer > 0.f && GuandaoAirCombo.IsValidIndex(AirComboStep - 1))
+    {
+        Phase = 1.f - AirSlashAnimTimer / .28f;
+        return GuandaoAirCombo[AirComboStep - 1].Get();
+    }
+    if (AttackFollowThroughTimer > 0.f && Move == EPoyingMoveType::Idle)
+    {
+        Phase = 1.f - AttackFollowThroughTimer / .32f;
+        return Clip(EPoyingMoveType::Whirl);
+    }
+    if (Move != EPoyingMoveType::Idle)
+    {
+        Phase = CombatComponent->GetGuandaoClipProgress();
+        return Clip(Move);
+    }
+    if (bFalling)
+    {
+        Phase = FMath::Clamp(.5f - static_cast<float>(GetVelocity().Z) / 1400.f, .10f, .88f);
+        return GuandaoJump.Get();
+    }
+    if (Speed >= 25.f)
+    {
+        const bool bRun = bIsSprinting || Speed >= 360.f;
+        UAnimSequence* Gait = bRun ? GuandaoRun.Get() : GuandaoWalk.Get();
+        if (Gait)
+        {
+            // Stride length follows the foot contact interval in the authored cycle.
+            Rate = Gait->GetPlayLength() * FMath::Clamp(Speed / (bRun ? 263.f : 142.f), .55f, 3.f);
+        }
+        return Gait;
+    }
+    return Clip(EPoyingMoveType::Idle);
+}
+
 void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
 {
     USkeletalMeshComponent* SkelMesh = GetMesh();
@@ -1675,7 +1851,25 @@ void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
     bool bLoop = true;
     float TargetPlayRate = 1.0f;
 
-    if (bPlayingDeath)
+    float GuandaoPhase = -1.f;
+    if (WeaponStyle == EPoyingWeaponStyle::Guandao && CombatComponent && !GuandaoMoves.IsEmpty()
+        && !bPlayingDeath && !bPlayingHitReact)
+    {
+        TargetAnim = SelectGuandaoPose(CurrentMove, bIsFalling, Speed2D, GuandaoPhase, TargetPlayRate);
+    }
+    bUseGuandaoGrip = TargetAnim != nullptr;
+    if (bUseGuandaoGrip)
+    {
+        bLoop = GuandaoPhase < 0.f;
+        LastCombatAnim = nullptr;
+        AttackFollowThroughTimer = FMath::Max(0.f, AttackFollowThroughTimer - DeltaSeconds);
+        if (bIsDodging || bPlayingExecution)
+        {
+            AirPlungeAnimTimer = 0.f;
+            bAirPlungeActive = false;
+        }
+    }
+    else if (bPlayingDeath)
     {
         AttackFollowThroughTimer = 0.f;
         AirPlungeAnimTimer = 0.f;
@@ -1859,6 +2053,11 @@ void APoyingHeroCharacter::UpdateCharacterAnimation(float DeltaSeconds)
     }
     if (TargetAnim)
     {
+        if (bUseGuandaoGrip && !bLoop)
+        {
+            TargetPlayRate = 0.f;
+            SkelMesh->SetPosition(FMath::Clamp(GuandaoPhase, 0.f, 1.f) * TargetAnim->GetPlayLength(), false);
+        }
         SkelMesh->SetPlayRate(TargetPlayRate);
     }
 

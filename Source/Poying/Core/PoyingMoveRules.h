@@ -28,6 +28,50 @@ inline Swing swing(Move m, HeroStyle style = HeroStyle::Guandao) {
     }
 }
 
+// Timing for the Warlord's 81-sample UE clip. Keep the other moves and the
+// standalone preview's shorter sweep independent of this animation.
+inline Swing warlordSweep() {
+    Swing s = swing(Move::Sweep, HeroStyle::Guandao);
+    s.prep = .44f;
+    s.active = .27f;
+    s.recover = .59f;
+    return s;
+}
+
+// N1..N6 reach the release at sample 22 and follow-through at sample 50.
+// Keep attack stats independent of the authored duration.
+inline Swing warlordNormal(Swing s, float duration) {
+    s.prep = duration * (22.f / 80.f);
+    s.active = duration * (28.f / 80.f);
+    s.recover = duration * (30.f / 80.f);
+    return s;
+}
+
+inline float warlordBranchProgress(float elapsed, const Swing& s) {
+    if (elapsed < s.prep) return .275f * clamp(elapsed / s.prep, 0.f, 1.f);
+    if (elapsed < s.prep + s.active) return .275f + .35f * (elapsed - s.prep) / s.active;
+    return .625f + .375f * clamp((elapsed - s.prep - s.active) / s.recover, 0.f, 1.f);
+}
+
+inline float warlordSweepClipProgress(float elapsed) {
+    const Swing s = warlordSweep();
+    // Frames 20-26 settle into the raised pose. The sweep crosses the front
+    // at frame 39 and reaches the opposite side at frames 50-52.
+    constexpr float release = 28.f / 80.f;
+    constexpr float followThrough = 50.f / 80.f;
+    if (elapsed < s.prep) {
+        const float t = clamp(elapsed / s.prep, 0.f, 1.f);
+        return release * (t + .45f * t * (1.f - t));
+    }
+    if (elapsed < s.prep + s.active) {
+        const float t = (elapsed - s.prep) / s.active;
+        return release + (followThrough - release) * t;
+    }
+    const float t = clamp((elapsed - s.prep - s.active) / s.recover, 0.f, 1.f);
+    // Ease into the final resting pose after the natural follow-through.
+    return followThrough + (1.f - followThrough) * (t + .55f * t * t * (1.f - t));
+}
+
 inline int musouPhaseCount(HeroStyle style) {
     return style == HeroStyle::TwinHalberd ? 8 : 5;
 }
@@ -44,6 +88,45 @@ inline Swing musouSlice(int phase, HeroStyle style = HeroStyle::Guandao) {
     float arc = style == HeroStyle::TwinHalberd ? 2.40f : 2.25f;
     int dmg = style == HeroStyle::TwinHalberd ? (phase % 2 == 1 ? 2 : 1) : 2;
     return {0.f, dur, 0.f, -arc * dir, arc * dir, 3.45f, 3.0f, dmg};
+}
+
+// Combat seconds and matching samples in the 81-pose Guandao sequence.
+// The fourth pass carries into a longer pivot before the low finish.
+struct MusouBeat { float time; float frame; };
+inline constexpr MusouBeat warlordMusouBeats[] = {
+    {0.f, 0.f}, {.16f, 6.f}, {.43f, 17.f}, {.67f, 27.f}, {.92f, 37.f},
+    {1.20f, 48.f}, {1.62f, 65.f}, {1.98f, 80.f}
+};
+
+inline constexpr float warlordMusouImpactTime =
+    (warlordMusouBeats[5].time + warlordMusouBeats[6].time) * .5f;
+
+inline Swing warlordMusou() {
+    Swing s = swing(Move::Musou);
+    s.prep = warlordMusouBeats[1].time;
+    s.active = warlordMusouBeats[6].time - s.prep;
+    s.recover = warlordMusouBeats[7].time - warlordMusouBeats[6].time;
+    return s;
+}
+
+inline float warlordMusouClipProgress(float elapsed) {
+    MusouBeat prev = warlordMusouBeats[0];
+    for (int i = 1; i <= 7; ++i) {
+        const MusouBeat next = warlordMusouBeats[i];
+        if (elapsed <= next.time) {
+            const float t = clamp((elapsed - prev.time) / (next.time - prev.time), 0.f, 1.f);
+            return (prev.frame + (next.frame - prev.frame) * t) / 80.f;
+        }
+        prev = next;
+    }
+    return 1.f;
+}
+
+// Keep the original 4 x 0.20s at 410 cm/s travel budget. The pivot stays in place.
+inline float warlordMusouTravelCm(float elapsed) {
+    const float start = warlordMusouBeats[1].time;
+    const float end = warlordMusouBeats[5].time;
+    return 328.f * clamp((elapsed - start) / (end - start), 0.f, 1.f);
 }
 
 inline Move resolveComboMove(Move previous, Key key, bool airborneEnemyNearby) {

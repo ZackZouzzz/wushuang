@@ -61,6 +61,13 @@ protected:
     TSubclassOf<APoyingDestructibleProp> OilJarClass;
 
 private:
+    void DressCourtyard();
+
+    UPROPERTY()
+    TObjectPtr<class UMaterialInterface> Slate;
+    UPROPERTY()
+    TObjectPtr<class UMaterialInterface> Masonry;
+
     UPROPERTY()
     TArray<TWeakObjectPtr<AActor>> SpawnedActors;
 };
